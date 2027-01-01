@@ -1,4 +1,4 @@
-//! The one place vmt-unlock talks to the person running it. Plain and --step
+//! The one place vmtrust talks to the person running it. Plain and --step
 //! mode go through the same calls, so they run the same stages in the same
 //! order; --step only adds the explanations and the pauses.
 
@@ -23,7 +23,7 @@ impl Ui {
 
     /// A line of progress, in both modes.
     pub fn say(&self, m: &str) {
-        println!("vmt-unlock: {m}");
+        println!("vmtrust: {m}");
     }
 
     /// The start of a stage. In --step mode: a heading, what is about to
@@ -112,6 +112,30 @@ fn pause() {
         NO_KEYBOARD.store(true, Ordering::SeqCst);
         println!("(no keyboard input: continuing)");
     }
+}
+
+/// A question on the terminal, and the line typed in answer to it. None when
+/// there is no terminal, or no answer (Control-D).
+pub fn ask(question: &str) -> Option<String> {
+    let tty = OpenOptions::new().read(true).write(true).open("/dev/tty").ok()?;
+    (&tty).write_all(question.as_bytes()).ok()?;
+    let mut line = String::new();
+    match BufReader::new(&tty).read_line(&mut line) {
+        Ok(n) if n > 0 => Some(line.trim().to_string()),
+        _ => None,
+    }
+}
+
+/// A question whose usual answer is yes. Without a terminal, the answer is no.
+pub fn yes(question: &str) -> bool {
+    let Ok(tty) = OpenOptions::new().read(true).write(true).open("/dev/tty") else {
+        println!("{question}(no terminal to ask on: no)");
+        return false;
+    };
+    let _ = (&tty).write_all(question.as_bytes());
+    let mut line = String::new();
+    let read = BufReader::new(&tty).read_line(&mut line);
+    read.is_ok_and(|n| n > 0) && matches!(line.trim().to_ascii_lowercase().as_str(), "" | "y" | "yes")
 }
 
 // --- the passphrase prompt ---------------------------------------------------

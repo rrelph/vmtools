@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # by-hand-cases.sh <dir> — run docs/unlock-by-hand.sh on saved cases, and
-# compare each verdict with what vmt-unlock's own code said of it. For a
+# compare each verdict with what vmtrust's own code said of it. For a
 # machine with no Rust, such as a Mac: where there is Rust,
 #
-#   cd attest && BY_HAND_KEEP=<dir> cargo test --locked -p vmt-unlock by_hand
+#   cd attest && BY_HAND_KEEP=<dir> cargo test --locked -p vmtrust by_hand
 #
 # makes the cases, each a folder with the evidence, a config and `expected`.
 set -euo pipefail

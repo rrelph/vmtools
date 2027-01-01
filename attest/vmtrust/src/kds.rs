@@ -81,5 +81,10 @@ pub fn default_cache() -> PathBuf {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".cache")))
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("vmt-unlock").join("vcek")
+    let (dir, old) = (base.join("vmtrust"), base.join(crate::config::OLD_NAME));
+    if !dir.exists() {
+        // Kept under the old name, if at all; without it they are fetched again.
+        let _ = fs::rename(old, &dir);
+    }
+    dir.join("vcek")
 }

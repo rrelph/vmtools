@@ -1,4 +1,4 @@
-//! The exchange around the checks, vmt-unlock and docs/unlock-by-hand.sh side
+//! The exchange around the checks, vmtrust and docs/unlock-by-hand.sh side
 //! by side, each run whole against a stand-in for `ssh` that gives the same
 //! answers to both. They must end with the same exit status, and neither may
 //! ever send the passphrase, because no answer here is good: the nonce is new
@@ -49,7 +49,7 @@ struct Answers {
 fn run(a: &Answers) {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("by-hand-{}", a.name));
     let _ = fs::remove_dir_all(&dir);
-    let server = dir.join("vmt-unlock/vm");
+    let server = dir.join("vmtrust/vm");
     let bin = dir.join("bin");
     let cache = dir.join("cache");
     for d in [&server, &bin, &cache] {
@@ -78,11 +78,11 @@ fn run(a: &Answers) {
     fs::write(&vcek, snp::codec::pem_certificate(std::str::from_utf8(&pem).unwrap()).unwrap()).unwrap();
 
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let mut tool = Command::new(env!("CARGO_BIN_EXE_vmt-unlock"));
-    tool.args(["--offline", "--vcek-cache"]).arg(&cache).arg("vm").env("XDG_CONFIG_HOME", &dir);
+    let mut tool = Command::new(env!("CARGO_BIN_EXE_vmtrust"));
+    tool.args(["unlock", "--offline", "--vcek-cache"]).arg(&cache).arg("vm").env("XDG_CONFIG_HOME", &dir);
     let mut script = Command::new(format!("{REPO}docs/unlock-by-hand.sh"));
     script.arg(server.join("config")).env("UNLOCK_BY_HAND_VCEK", &vcek);
-    for (who, c) in [("vmt-unlock", &mut tool), ("unlock-by-hand.sh", &mut script)] {
+    for (who, c) in [("vmtrust", &mut tool), ("unlock-by-hand.sh", &mut script)] {
         let out =
             c.arg("--key-file").arg(dir.join("key")).env("PATH", &path).current_dir(&dir).output().unwrap();
         let text =
@@ -147,7 +147,7 @@ fn both_end_alike_and_send_nothing() {
 
 /// The script alone, on a whole real unlock replayed to it: a stand-in for
 /// `openssl rand` gives it the nonce that was used. It must send exactly the
-/// key file's bytes, and only when the evidence is good. (vmt-unlock makes
+/// key file's bytes, and only when the evidence is good. (vmtrust makes
 /// its own nonce, so nothing can be replayed to it.)
 #[test]
 fn the_script_sends_the_passphrase_only_when_all_is_well() {
@@ -216,7 +216,7 @@ fn the_script_sends_the_passphrase_only_when_all_is_well() {
     }
 }
 
-/// What --provision is given is refused by both, or by neither, before
+/// What a new VM is asked for with is refused by both, or by neither, before
 /// anything connects: with no server there, what is accepted ends in 3.
 #[test]
 fn both_refuse_the_same_new_vms() {
@@ -258,7 +258,7 @@ fn both_refuse_the_same_new_vms() {
 
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("by-hand-new");
     let _ = fs::remove_dir_all(&dir);
-    let server = dir.join("vmt-unlock/vm");
+    let server = dir.join("vmtrust/vm");
     fs::create_dir_all(&server).unwrap();
     fs::create_dir_all(dir.join("bin")).unwrap();
     fs::write(dir.join("bin/ssh"), "#!/bin/sh\nexit 255\n").unwrap();
@@ -268,10 +268,17 @@ fn both_refuse_the_same_new_vms() {
     }
     let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap());
     let ends = |args: &[&str], want: i32| {
-        let mut tool = Command::new(env!("CARGO_BIN_EXE_vmt-unlock"));
+        let mut tool = Command::new(env!("CARGO_BIN_EXE_vmtrust"));
         let mut script = Command::new(format!("{REPO}docs/unlock-by-hand.sh"));
-        for (who, c, server_arg) in [("vmt-unlock", &mut tool, "vm"), ("script", &mut script, "config")] {
+        for (who, c, server_arg) in [("vmtrust", &mut tool, "vm"), ("script", &mut script, "config")] {
+            // The script's option is the tool's command.
+            let (command, args) = match args {
+                ["--provision", rest @ ..] if who == "vmtrust" => (vec!["provision"], rest),
+                _ if who == "vmtrust" => (vec!["unlock"], args),
+                _ => (vec![], args),
+            };
             let out = c
+                .args(command)
                 .args(args)
                 .arg(server_arg)
                 .env("XDG_CONFIG_HOME", &dir)

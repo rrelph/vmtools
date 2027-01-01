@@ -202,13 +202,13 @@ and do not give your passphrase any other way. Keep the evidence below, and
 contact us, and whoever looks after security for you.";
 
 pub const DONE: &str = "\
-Your VM is starting its own system. In a minute or so you can log in as
-usual. When you do, SSH must accept your VM's login key without any warning.
+Your VM is starting its own system. As soon as it is ready, you can log in
+as usual. When you do, SSH must accept your VM's login key without any warning.
 If it warns that the key has changed, treat that as a security event too.";
 
 pub const DONE_NEW: &str = "\
-Your VM is starting its own system. In a minute or so you can log in, as the
-user above. The first time, SSH shows you a fingerprint and asks whether to
+Your VM is starting its own system. As soon as it is ready, you can log in,
+as the user above. The first time, SSH shows you a fingerprint and asks whether to
 go on: it must be the login host key above, in every character. After that,
 SSH must never warn that the key has changed. If either is not so, treat it
 as a security event.";

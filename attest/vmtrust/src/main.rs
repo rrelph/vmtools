@@ -1,4 +1,4 @@
-//! vmt-unlock: verify a stage 0 guest's attestation report, then, and only
+//! vmtrust: verify a stage 0 guest's attestation report, then, and only
 //! then, release its disk key (design/attested-unlock-design.md, sections 7
 //! and 8).
 
@@ -9,6 +9,7 @@ mod config;
 mod explain;
 mod kds;
 mod provision;
+mod quick;
 mod ssh;
 mod ui;
 
@@ -28,14 +29,31 @@ use snp::verify::{Expectations, verify};
 use ui::Ui;
 
 const USAGE: &str = "\
-usage: vmt-unlock [options] <server>
-       vmt-unlock --provision --hostname NAME --login-user NAME <server>
-       vmt-unlock [options] [user@]host
+usage: vmtrust new [<server>] [--solo] [--login-user NAME]
+       vmtrust setup [<server>] [options]
+       vmtrust unlock [options] [<server> | [user@]host]
+       vmtrust provision --hostname NAME --login-user NAME [options] <server>
 
-  <server> is a folder of yours, ~/.config/vmt-unlock/<server>/, whose
+  new         make the keys for a new server: it asks for the server's name and
+              your username on it, unless the name is given here; makes the
+              keys you lack, showing each command it runs; and prints what to
+              enroll with. With --solo, only you will ever unlock the server,
+              with your SSH key, and it gets no unlock key of its own
+  setup       make the new server: ask for the operator's reply, save its
+              settings, and do what provision does; then ssh knows the server
+  unlock      check the VM and, when every check has passed, send it your disk
+              passphrase: after every restart
+  provision   a new VM, once, with keys and settings you made by hand: make the
+              same checks, then have it make its encrypted disk from the
+              published master image, with a disk passphrase and an account
+              password you choose, and start it. The VM refuses if its disk is
+              not empty
+
+  <server> is a folder of yours, ~/.config/vmtrust/<server>/, whose
   `config` names the VM, your key, the server unlock key and the accepted
   measurements (one per line; a rollover adds one). Options given here
-  override it. Without one, give host and every required option.
+  override it. Not named, it is the only server you have, or you are asked
+  which. Without any, give host and every required option.
 
   --step              explain each stage and check, and wait for Enter
                       before each one (for your first unlock)
@@ -59,20 +77,17 @@ usage: vmt-unlock [options] <server>
       --chip-id HEX   accept only this chip (repeatable; default any)
       --key-file FILE read the disk passphrase from FILE, byte for byte
                       (- for standard input). Otherwise it comes from
-                      $VMT_UNLOCK_PASSPHRASE if set, or is asked for, once
+                      $VMTRUST_PASSPHRASE if set, or is asked for, once
                       every check has passed.
-      --vcek-cache DIR default $XDG_CACHE_HOME/vmt-unlock/vcek
+      --vcek-cache DIR default $XDG_CACHE_HOME/vmtrust/vcek
       --kds-proxy URL curl --proxy for AMD KDS, e.g. socks5h://127.0.0.1:9050
       --offline       use saved AMD certificates only; never contact AMD
       --save DIR      keep the nonce, report, host key and verdict in DIR.
                       On a failed check they are kept anyway, in
-                      ./vmt-unlock-evidence-<time>/ unless --save is given.
+                      ./vmtrust-evidence-<time>/ unless --save is given.
 
-  --provision         a new VM, once: make the same checks, then have it make
-                      its encrypted disk from the published master image, with
-                      a disk passphrase and an account password you choose, and
-                      start it. The VM refuses
-                      if its disk is not empty
+  For provision, and but for the first two for setup:
+
       --hostname NAME the new VM's name for itself
       --login-user NAME your account on it, which may use sudo
       --login-key FILE the SSH key that logs in to it, public half (default:
@@ -100,7 +115,7 @@ enum KeySource {
     Prompt,
 }
 
-const PASSPHRASE_ENV: &str = "VMT_UNLOCK_PASSPHRASE";
+const PASSPHRASE_ENV: &str = "VMTRUST_PASSPHRASE";
 
 struct Opts {
     step: bool,
@@ -155,36 +170,84 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if args.iter().any(|a| a == "-V" || a == "--version") {
-        println!("vmt-unlock {}", env!("CARGO_PKG_VERSION"));
+        println!("vmtrust {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
     let t0 = Instant::now();
-    let r = parse_args(args, config::root()).and_then(run);
+    let timed = args.first().is_none_or(|a| a != "new");
+    let r = command(&args);
     let code = match r {
         Ok(()) => 0,
         Err(Fail::Usage(m)) => {
-            eprintln!("vmt-unlock: {m}\n(vmt-unlock --help lists the options)");
+            eprintln!("vmtrust: {m}\n(vmtrust --help lists the options)");
             2
         }
         Err(Fail::Checks) => {
-            eprintln!("vmt-unlock: VERIFICATION FAILED. The disk passphrase was not sent.");
+            eprintln!("vmtrust: VERIFICATION FAILED. The disk passphrase was not sent.");
             1
         }
         Err(Fail::Transport(m)) => {
-            eprintln!("vmt-unlock: {m}\nvmt-unlock: the disk passphrase was not sent.");
+            eprintln!("vmtrust: {m}\nvmtrust: the disk passphrase was not sent.");
             3
         }
         Err(Fail::Refused(m)) => {
-            eprintln!("vmt-unlock: the VM did not unlock: {m}");
+            eprintln!("vmtrust: the VM did not unlock: {m}");
             4
         }
     };
-    println!("vmt-unlock: total {} ms", t0.elapsed().as_millis());
+    if timed {
+        println!("vmtrust: total {} ms", t0.elapsed().as_millis());
+    }
     ExitCode::from(code)
 }
 
+fn command(args: &[String]) -> Result<(), Fail> {
+    let Some((command, args)) = args.split_first() else {
+        return Err(Fail::Usage("say what to do: new, setup, unlock or provision".into()));
+    };
+    if !matches!(command.as_str(), "new" | "setup" | "unlock" | "provision") {
+        return Err(Fail::Usage(format!(
+            "{command} is not a command: new, setup, unlock or provision. To unlock a server: vmtrust unlock <server>"
+        )));
+    }
+    let servers = config::root();
+    if let Some(d) = &servers {
+        config::take_over(d).map_err(Fail::Usage)?;
+    }
+    match command.as_str() {
+        "new" => quick::new(args, servers).map_err(Fail::Usage),
+        "setup" => set_up(args, servers),
+        c => {
+            let o = parse_args(args.to_vec(), servers, c == "provision")?;
+            let (server, host, jump) = (o.server.clone(), o.target.host.clone(), o.target.jump.clone());
+            run(o)?;
+            quick::ready(server.as_deref(), &host, jump.as_deref());
+            Ok(())
+        }
+    }
+}
+
+/// `vmtrust setup`: `provision`, with what goes before and after it.
+fn set_up(args: &[String], servers: Option<PathBuf>) -> Result<(), Fail> {
+    let (setup, args) = quick::setup(args, servers.clone()).map_err(Fail::Usage)?;
+    let o = parse_args(args, servers, true)?;
+    let (host, jump) = (o.target.host.clone(), o.target.jump.clone());
+    let again = |f| match f {
+        Fail::Transport(m) => Fail::Transport(format!(
+            "{m}\nYour settings are saved. If your VM is still starting, wait a minute and run this again."
+        )),
+        f => f,
+    };
+    let key = run(o).map_err(again)?.ok_or_else(|| Fail::Usage("setup: nothing was made".into()))?;
+    // The VM has its disk: what fails from here on is not the unlock.
+    if let Err(e) = setup.finish(&host, jump.as_deref(), &key) {
+        println!("vmtrust: your server is made, but ssh's settings are not: {e}");
+    }
+    Ok(())
+}
+
 /// `servers` is the folder the servers' own folders are in.
-fn parse_args(args: Vec<String>, servers: Option<PathBuf>) -> Result<Opts, Fail> {
+fn parse_args(args: Vec<String>, servers: Option<PathBuf>, provisioning: bool) -> Result<Opts, Fail> {
     let u = |m: &str| Fail::Usage(m.to_string());
     let mut it = args.into_iter();
     let (mut step, mut port, mut jump, mut identity, mut key_file, mut dest) =
@@ -198,7 +261,7 @@ fn parse_args(args: Vec<String>, servers: Option<PathBuf>) -> Result<Opts, Fail>
         _,
     ) = (vec![], None, (0, 0), true, vec![]);
     let (mut cache, mut proxy, mut offline, mut save) = (kds::default_cache(), None, false, None);
-    let (mut provisioning, mut new) = (false, provision::Options::default());
+    let mut new = provision::Options::default();
     #[cfg(feature = "fault-injection")]
     let mut inject_stale_nonce = false;
     while let Some(a) = it.next() {
@@ -227,7 +290,6 @@ fn parse_args(args: Vec<String>, servers: Option<PathBuf>) -> Result<Opts, Fail>
             ),
             "--vcek-cache" => cache = PathBuf::from(val()?),
             "--kds-proxy" => proxy = Some(val()?),
-            "--provision" => provisioning = true,
             "--hostname" => new.hostname = Some(val()?),
             "--login-user" => new.user = Some(val()?),
             "--login-key" => new.login_key = Some(PathBuf::from(val()?)),
@@ -245,12 +307,17 @@ fn parse_args(args: Vec<String>, servers: Option<PathBuf>) -> Result<Opts, Fail>
             _ => return Err(u("more than one destination")),
         }
     }
-    let dest = dest.ok_or_else(|| u("no server or destination given"))?;
     if !provisioning && new.any() {
         return Err(u(
-            "--hostname, --login-user, --login-key, --password-file and --image go with --provision",
+            "--hostname, --login-user, --login-key, --password-file and --image go with provision",
         ));
     }
+
+    let dest = match (dest, &servers) {
+        (Some(d), _) => d,
+        (None, Some(root)) if !provisioning => quick::which(root).map_err(Fail::Usage)?,
+        (None, _) => return Err(u("no server or destination given")),
+    };
 
     // <server>: a config of the owner's, which options given here override.
     // Measurements given here replace the config's rather than adding to them.
@@ -495,7 +562,8 @@ fn read_key(src: &KeySource) -> Result<Vec<u8>, Fail> {
     Ok(k)
 }
 
-fn run(o: Opts) -> Result<(), Fail> {
+/// What `provision` returns is the new VM's login host key, type and base64.
+fn run(o: Opts) -> Result<Option<String>, Fail> {
     let mut ui = Ui::new(o.step);
     // A file is read first, so a wrong path fails before anything connects.
     // The other sources are read only once every check has passed.
@@ -601,7 +669,7 @@ fn run(o: Opts) -> Result<(), Fail> {
     let (command, mut key) = match &o.provision {
         None => {
             ui.stage("sending your disk passphrase", explain::PASSED);
-            ui.say("every check passed; sending the disk passphrase");
+            ui.say("every check passed; next, your disk passphrase");
             ("unlock", early_key.take().map_or_else(|| read_key(&o.key), Ok)?)
         }
         Some(r) => {
@@ -634,6 +702,7 @@ fn run(o: Opts) -> Result<(), Fail> {
         return Err(Fail::Refused(String::from_utf8_lossy(&out.stderr).trim().to_string()));
     }
     ui.say(&format!("VM: {}", text.lines().nth(1).unwrap_or("")));
+    let mut login_host_key = None;
     if o.provision.is_some() {
         // It came over the attested channel: this is how the first login knows
         // it has reached the same VM.
@@ -643,9 +712,10 @@ fn run(o: Opts) -> Result<(), Fail> {
         ui.say(&format!("your VM's login host key: {}", fingerprint(&blob)));
         ui.say("for ~/.ssh/known_hosts, so that your first login checks it:");
         println!("{} {line}", t.host);
+        login_host_key = Some(line);
     }
     ui.note(if o.provision.is_some() { explain::DONE_NEW } else { explain::DONE });
-    Ok(())
+    Ok(login_host_key)
 }
 
 fn save(
@@ -684,7 +754,7 @@ fn keep_evidence(
 ) -> Result<(), Fail> {
     let d = o.save.clone().unwrap_or_else(|| {
         let t = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        PathBuf::from(format!("vmt-unlock-evidence-{t}"))
+        PathBuf::from(format!("vmtrust-evidence-{t}"))
     });
     save(&d, nonce, raw, s, vcek, verdict)?;
     ui.say(&format!("evidence kept in {}", d.display()));

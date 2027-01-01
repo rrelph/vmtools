@@ -145,7 +145,7 @@ pub fn days_until(t: u64, now: u64) -> u64 {
 /// `YYYY-MM-DD` for `t` in this computer's time zone, as `ssh-keygen -L`
 /// prints a certificate's dates; in UTC if the zone cannot be read.
 pub fn local_date(t: u64) -> String {
-    if let Ok(tt) = libc::time_t::try_from(t) {
+    if let Ok(tt) = t.try_into() {
         // SAFETY: localtime_r writes only into `tm`, which outlives the call,
         // and reports failure with a null pointer.
         let mut tm: libc::tm = unsafe { std::mem::zeroed() };
@@ -175,7 +175,7 @@ mod tests {
     use super::*;
     use snp::sshkey::ed25519_blob_from_line;
 
-    const FIX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/fixtures/vmt-unlock/");
+    const FIX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/fixtures/vmtrust/");
     // 2026-01-01T00:00:00Z and 2027-01-01T00:00:00Z: year-cert.pub's validity.
     const START: u64 = 1_767_225_600;
     const END: u64 = 1_798_761_600;

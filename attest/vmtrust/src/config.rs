@@ -1,5 +1,5 @@
-//! Per-server configuration: `vmt-unlock <server>` reads
-//! `$XDG_CONFIG_HOME/vmt-unlock/<server>/config` (`~/.config/…` without it).
+//! Per-server configuration: `vmtrust unlock <server>` reads
+//! `$XDG_CONFIG_HOME/vmtrust/<server>/config` (`~/.config/…` without it).
 //!
 //! One `key = value` per line; `#` starts a comment, to the end of the line;
 //! blank lines are ignored. The owner pastes these lines from an email, so
@@ -22,14 +22,15 @@
 //!   measurement = <96 hex>     an accepted launch measurement; one line each,
 //!                              at least one; a rollover adds a line
 //!   image = <blocks>:<salt>:<root hash>   the master image's fingerprint;
-//!                              only --provision uses it
+//!                              only `setup` and `provision` use it
 //!
 //! Paths may start with `~/` (your home folder); other relative paths are
 //! relative to the server's folder. The folder is the server's: its config,
 //! and a member's certificate. The unlock key's private half, where anyone
 //! keeps one, is never needed here.
 
-use std::fs;
+use std::fs::{self, DirBuilder};
+use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
@@ -51,9 +52,55 @@ pub struct Server {
 /// The folder all servers' folders live in.
 pub fn root() -> Option<PathBuf> {
     match std::env::var_os("XDG_CONFIG_HOME") {
-        Some(x) if !x.is_empty() => Some(PathBuf::from(x).join("vmt-unlock")),
-        _ => std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/vmt-unlock")),
+        Some(x) if !x.is_empty() => Some(PathBuf::from(x).join("vmtrust")),
+        _ => std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/vmtrust")),
     }
+}
+
+/// What this tool was called, and its folders with it, up to vmtools-0.6.0.
+pub const OLD_NAME: &str = "vmt-unlock";
+
+/// Move the servers' folders from under the old name to `root`. Each moves
+/// whole, by a rename, and never onto one that is there already, so no key is
+/// copied, changed or replaced. What is left is a link, for settings that name
+/// the old place.
+pub fn take_over(root: &Path) -> Result<(), String> {
+    let old = root.with_file_name(OLD_NAME);
+    if !fs::symlink_metadata(&old).is_ok_and(|m| m.is_dir()) {
+        return Ok(());
+    }
+    let at = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    DirBuilder::new().recursive(true).mode(0o700).create(root).map_err(|e| at(root, e))?;
+    let (mut moved, mut stay) = (vec![], vec![]);
+    for e in fs::read_dir(&old).map_err(|e| at(&old, e))? {
+        let name = e.map_err(|e| at(&old, e))?.file_name();
+        let (from, to) = (old.join(&name), root.join(&name));
+        match fs::symlink_metadata(&to) {
+            Ok(_) => stay.push(name.to_string_lossy().into_owned()),
+            Err(_) => {
+                fs::rename(&from, &to).map_err(|e| at(&from, e))?;
+                moved.push(name.to_string_lossy().into_owned());
+            }
+        }
+    }
+    let (new, old_) = (root.display(), old.display());
+    moved.retain(|n| !n.starts_with('.'));
+    moved.sort();
+    if !moved.is_empty() {
+        println!(
+            "vmtrust: moved your servers' folders, keys included, from {old_} to {new}: {}",
+            moved.join(", ")
+        );
+    }
+    for n in &stay {
+        println!("vmtrust: WARNING: left {old_}/{n} where it is, since {new}/{n} exists too");
+    }
+    if stay.is_empty() {
+        fs::remove_dir(&old)
+            .and_then(|()| symlink(root.file_name().unwrap_or_default(), &old))
+            .map_err(|e| at(&old, e))?;
+    }
+    Ok(())
 }
 
 /// A server name is a folder name: letters, digits, `.`, `_` and `-`, not
