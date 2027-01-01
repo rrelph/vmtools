@@ -26,13 +26,13 @@ library pinned by `Cargo.lock`:
 cargo install --locked --git https://github.com/rrelph/vmtools --tag vmtools-0.7.0 vmtrust
 ```
 
-(Not released yet. Up to `vmtools-0.6.0` the tool was called `vmt-unlock`, and
-that is the name to install from those tags.) Naming `vmtrust` matters: the workspace builds several programs, and
-`stage0-agent` is not for owners.
+Naming `vmtrust` matters: the workspace builds several programs, and
+`stage0-agent` is not for owners. (Up to `vmtools-0.6.0` the tool was called
+`vmt-unlock`, and that is the name to install from those tags.)
 
 ### Prebuilt
 
-Releases after 0.6.0 also carry `vmtrust` ready-made: one file for Macs with
+Releases from 0.7.0 on also carry `vmtrust` ready-made: one file for Macs with
 either processor, and a static one for x86_64 Linux, with their `SHA256SUMS`.
 Whoever runs one trusts whoever built it, so anyone can check them:
 `release/build.sh` gives the same bytes on any x86_64 Linux machine with
@@ -69,7 +69,7 @@ owner was sent. To compute that value themselves, owners build the
 calculator and the unpacker (in every release from 0.5.0):
 
 ```sh
-cargo install --locked --no-default-features --git https://github.com/rrelph/vmtools --tag vmtools-0.6.0 --root ~/vmt-measure sev-snp-measure vmt-unzstd
+cargo install --locked --no-default-features --git https://github.com/rrelph/vmtools --tag vmtools-0.7.0 --root ~/vmt-measure sev-snp-measure vmt-unzstd
 ```
 
 `--no-default-features` leaves out `snp-create-id-block`, the port's ID-block
