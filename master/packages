@@ -1,0 +1,21 @@
+# What a new VM has installed, besides what these depend on: one name a line.
+# Ubuntu's own minimal and standard systems, the kernel for virtual machines,
+# and what the VM needs to open its disk, be reached, and keep itself updated.
+ubuntu-minimal
+ubuntu-standard
+linux-image-virtual
+initramfs-tools
+cryptsetup-initramfs
+systemd-sysv
+systemd-resolved
+netplan.io
+openssh-server
+sudo
+unattended-upgrades
+needrestart
+locales
+ca-certificates
+apparmor
+zstd
+curl
+nano
