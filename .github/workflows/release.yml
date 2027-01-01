@@ -1,0 +1,48 @@
+# release — on a tag vmtools-X.Y.Z: builds the prebuilt vmt-unlock with
+# release/build.sh and puts it, with its SHA256SUMS, in a *draft* release.
+#
+# A draft, because a person publishes it: after building the same tag on a
+# machine that is not GitHub's and comparing SHA256SUMS. Until then nobody
+# else can see it, and a build machine that was tampered with ships nothing.
+name: release
+
+on:
+  push:
+    tags: ["vmtools-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write # to make the draft release; no other job has it
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: the tag is signed, and names this version
+        run: |
+          ref="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.type + " " + .object.sha')"
+          [ "${ref% *}" = tag ] || { echo "::error::$TAG is not an annotated tag"; exit 1; }
+          [ "$(gh api "repos/$GITHUB_REPOSITORY/git/tags/${ref#* }" --jq .verification.verified)" = true ] \
+            || { echo "::error::$TAG has no signature GitHub can verify"; exit 1; }
+          bash .github/scripts/check-versions.sh
+
+      - name: tests
+        run: cd attest && cargo test --locked
+
+      - name: build
+        run: release/build.sh out
+
+      - name: draft release
+        run: |
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" \
+            --notes "Prebuilt vmt-unlock. To check these files, run release/build.sh from this tag on any x86_64 Linux machine and compare SHA256SUMS." \
+            out/vmt-unlock-macos out/vmt-unlock-linux-x86_64 out/SHA256SUMS
