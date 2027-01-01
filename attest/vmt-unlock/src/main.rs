@@ -601,7 +601,7 @@ fn run(o: Opts) -> Result<(), Fail> {
     let (command, mut key) = match &o.provision {
         None => {
             ui.stage("sending your disk passphrase", explain::PASSED);
-            ui.say("every check passed; sending the disk passphrase");
+            ui.say("every check passed; next, your disk passphrase");
             ("unlock", early_key.take().map_or_else(|| read_key(&o.key), Ok)?)
         }
         Some(r) => {

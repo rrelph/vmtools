@@ -586,7 +586,7 @@ choose() {  # choose <prompt>: sets pass, typed twice
     done
 }
 if [ "$COMMAND" = unlock ]; then
-    echo "every check passed; sending the disk passphrase"
+    echo "every check passed; next, your disk passphrase"
     [ -n "$KEY_FILE" ] || read_pass "Disk passphrase: "
 else
     echo "every check passed; this is what will be sent to your VM, on this connection:"
