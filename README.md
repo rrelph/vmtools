@@ -11,7 +11,8 @@ confidential VMs:
 | `attest/sev-snp-measure` | A Rust port of [virtee/sev-snp-measure](https://github.com/virtee/sev-snp-measure) 0.0.13, which computes a VM's expected launch measurement from its firmware, kernel, initrd and command line. Owners can use it to reproduce the measurement the unlock tool checks; same command line as the original. Apache-2.0, like the original (its `README.md`). |
 | `attest/vmt-unzstd` | Decompresses a zstd file, checking every frame's checksum. Ubuntu compresses the contents of its `.deb` packages with zstd, which macOS's `tar` cannot read; this unpacks the kernel and firmware packages for the measurement. |
 | `attest/fuzz` | Fuzz targets for the report and codec parsers (its own lock; development only). |
-| `docs/unlock-exchange.md` | The unlock exchange between a VM's stage 0 and its owner's unlock tool, in full: what the launch fixes, how stage 0 starts, the one SSH connection, both requests and their replies byte for byte, every check, teardown, and why it holds; and how to do it all with standard commands, with `docs/unlock-by-hand.sh`, a sketch that does. |
+| `docs/unlock-exchange.md` | The unlock exchange between a VM's stage 0 and its owner's unlock tool, in full: what the launch fixes, how stage 0 starts, the one SSH connection, both requests and their replies byte for byte, every check, teardown, and why it holds; and how to do it all with standard commands. |
+| `docs/unlock-by-hand.sh` | **The unlock without our program:** a shell script that does what `vmt-unlock` does with `ssh`, `openssl` and `curl`, makes the same checks and reaches the same verdict. Less convenient, and there to be read. |
 | `stage0/` | Builds stage 0 (`build.sh`, from Ubuntu's archive alone: kernel, initrd, command line and a manifest with the expected measurements; `image.sh` does the building inside its root) and points a libvirt domain at a build (`install.sh`). |
 
 ## Installing the unlock tool
@@ -72,7 +73,9 @@ The workspace has one version, in `attest/Cargo.toml`, and every program
 reports it (`--version`): a number names a release, meaning this source and
 this `Cargo.lock`, not one program's changes. Releases are tagged
 `vmtools-X.Y.Z`; CI fails a member that sets its own version and a tag that
-does not match (`.github/scripts/check-versions.sh`). Tags up to
+does not match (`.github/scripts/check-versions.sh`). Tag only a commit whose
+CI run passed: that run includes the comparison of `vmt-unlock` with
+`docs/unlock-by-hand.sh`, without which there is no release. Tags up to
 `vmt-unlock-0.5.0` predate the scheme: in those, `vmt-unlock` kept its own
 version (0.4.0 at both `vmt-unlock-0.4.0` and `vmt-unlock-0.5.0`).
 
@@ -89,7 +92,10 @@ cd attest && cargo test --locked && cargo fmt --check
 ```
 
 Every dependency is pinned exactly (`=` versions in `attest/Cargo.toml`, with
-checksums in `Cargo.lock`). The port also has a differential test against
+checksums in `Cargo.lock`). `cargo test` also runs
+`docs/unlock-by-hand.sh` beside `vmt-unlock`, on the same good and bad
+reports, and fails if they ever disagree, so it needs `bash` and `openssl`.
+The port also has a differential test against
 the Python original (`attest/sev-snp-measure/tests/differential.sh`; it needs
 the original installed, so CI does not run it). Building compiles and runs code from some of them
 at build time: build scripts (`libc`, `libm`, `num-traits`, `num-bigint-dig`,

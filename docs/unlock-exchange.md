@@ -703,7 +703,7 @@ generation.
 
 Nothing in the owner's side needs vmt-unlock. Every step can be done with
 commands a Mac or a Linux machine already has, and `docs/unlock-by-hand.sh`
-does them, as a sketch (below). Even the single connection is no exception:
+does, with the same verdict (below). Even the single connection is no exception:
 vmt-unlock does no SSH of its own. It runs the stock `ssh` client and uses
 OpenSSH's ControlMaster, which anyone can use from a shell.
 
@@ -718,7 +718,7 @@ OpenSSH's ControlMaster, which anyone can use from a shell.
 | Measurement, HOST_DATA, VMPL, chip ID, TCB | fixed offsets in the report, read the same way and compared as hex |
 | Policy | one 64-bit field, its bits tested with shell arithmetic |
 | VCEK | `curl`, from AMD's KDS, by chip ID and TCB |
-| Certificate chain | `openssl verify` (the VCEK, through the ASK, to an ARK whose SHA-256 you check first) |
+| Certificate chain | the ARK and ASK are known by their SHA-256; then `openssl dgst -sha384 -sigopt rsa_padding_mode:pss -sigopt rsa_pss_saltlen:48 -verify` with the ASK's key, over the part of the VCEK that is signed |
 | Sending the passphrase | `ssh -S <socket> root@<vm> unlock < file`, or read without echo and `printf '%s'` it in |
 
 **The fiddly parts**, none impossible, each easy to get subtly wrong:
@@ -734,10 +734,11 @@ OpenSSH's ControlMaster, which anyone can use from a shell.
    firmware levels, which sit in AMD-specific X.509 extensions:
    `openssl asn1parse` shows them as raw bytes, to be picked out and compared
    with the report.
-3. **RSA-PSS.** The ASK and the VCEK are signed with RSA-PSS. OpenSSL 3 on
-   Linux verifies the chain fine. macOS's `openssl` is LibreSSL, and whether
-   its chain verification handles RSA-PSS is unconfirmed: check that first on
-   a Mac.
+3. **RSA-PSS.** The ASK and the VCEK are signed with RSA-PSS. `openssl
+   verify` would check the whole chain in one go, but it also judges the
+   certificates' dates, which vmt-unlock does not; so the script cuts each
+   certificate into the part that is signed and the signature, and checks
+   those with `openssl dgst`, which OpenSSL 3 and a Mac's LibreSSL both do.
 4. **Failing safe.** The passphrase must never be sent unless every check
    passed. In a shell script, one unchecked exit status, or a comparison that
    treats an empty string as a match, quietly breaks that.
@@ -755,41 +756,51 @@ the evidence it keeps on a failure, and its VCEK cache.
 
 ### `unlock-by-hand.sh`
 
-A bash script, written for bash 3.2 and later (a Mac's own) but run only on
-bash 5.2, that reads vmt-unlock's config and does the exchange with the commands above:
+A bash script that reads vmt-unlock's config and does the exchange with the
+commands above, for an owner who would rather not take our program's word
+for it. It is less convenient, and gives the same result:
 
 ```
 docs/unlock-by-hand.sh <config>                  attest, check, and only then unlock
 docs/unlock-by-hand.sh --verify <dir> <config>   check saved evidence, send nothing
 ```
 
-It runs most of the checks: the pinned ARK and ASK, the chain, the VCEK's
-chip and TCB, the signature and signing key, the version, the binding, the
-measurement, debugging and the migration agent off, VMPL 0, host_data and
-the TCB minimums. It leaves out the policy's other bits and ABI, the VCEK's
-product name, a VCEK cache, `--step` and evidence. `UNLOCK_BY_HAND_VCEK`
-gives it a VCEK from a file instead of AMD (one vmt-unlock cached, say).
-**It is a sketch, to show the exchange needs no special software: use
-vmt-unlock to unlock a real VM.**
+It needs the two AMD certificates beside it in `attest/snp/pins/`, so run it
+from a copy of the whole repository. It makes the same ten checks under the
+same numbers, takes `--min-abi`, `--no-smt`, `--chip-id`, `--key-file` and
+`--save` as vmt-unlock does, keeps the evidence of a failed check, and ends
+with the same exit status. `--verify` checks evidence either program kept.
 
-What it was tested against, on Linux (OpenSSL 3.0.13, OpenSSH 9.6):
+What vmt-unlock has and the script does not: `--step`, a cache of AMD's
+certificates (`UNLOCK_BY_HAND_VCEK` gives the script one from a file), a
+proxy for fetching them, a warning when your own certificate is about to end
+or is the wrong one (the script connects and the VM refuses it: status 3
+rather than 2), and the passphrase from an environment variable.
 
-- `--verify`, on the genuine reports in `test/fixtures/snp/`: the binding
-  report, with its nonce and stand-in host key, passes every check but
-  host_data (its host_data is zero); the host_data report passes host_data
-  and fails the binding (its REPORT_DATA is zero). One byte flipped inside
-  the signed area fails the signature; another nonce fails the binding; the
-  same chip's VCEK at another TCB fails the TCB match and the signature.
-- The live path, against a local sshd configured as stage 0's is
-  (certificate only, principal `unlock`, a forced command) with a stand-in
-  agent that answers `attest` with a genuine fixture report: the solo
-  certificate signed through the agent and accepted by sshd, one connection,
-  the session's host key recorded, the reply decoded, and every check run,
-  which then refused, rightly, since the report was not made for that
-  session; nothing reached the stand-in's `unlock`.
+**What keeps the two in agreement.** `cargo test` runs both on the same
+evidence and fails if they differ on any check, on how many things are wrong
+with it, or on the exit status (`attest/vmt-unlock/src/by_hand.rs`): every
+genuine report in `test/fixtures/`, and some 270 altered ones, with each
+policy bit changed, the certificate altered throughout, signatures damaged
+or swapped, and good and bad settings. A second test runs each whole against
+a stand-in for `ssh` that gives both the same bad answers, and fails if
+either sends the passphrase (`attest/vmt-unlock/tests/by_hand.rs`). CI runs
+them on every push and every release tag, and a release needs them to pass.
 
-Not tested: on a Mac; against a real stage 0; the `unlock` that follows a
-passing verification, which only a real stage 0 can give.
+Two parts of check 1 no test can reach, in either program: a VCEK that AMD's
+Milan ASK signed but for another product, or under another issuer's name.
+AMD has made none that we know of.
+
+Also tried, on 2027-01-01: real unlocks with stage 0 on an EPYC Milan server,
+from Linux (bash 5.3, OpenSSL 3.5), with an organization's certificate. One
+VM unlocked and booted, the passphrase typed at the prompt; a measurement
+that was not in the config was refused with nothing sent; a wrong passphrase
+was sent, and the VM refused it. And on a Mac, with what macOS itself comes
+with (bash 3.2, LibreSSL 3.3.6), `--verify` agreed with vmt-unlock on every
+saved case (`test/by-hand-cases.sh`).
+
+Not tried: a whole unlock from a Mac, and with a real VM a solo server's
+certificate signed through the agent, and `jump`.
 
 ## Versions
 

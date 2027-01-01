@@ -61,12 +61,12 @@ fn valid_name(n: &str) -> bool {
         && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
-/// The config file for `name`, if there is one.
-pub fn find(name: &str) -> Option<PathBuf> {
+/// The config file for `name` in `root`, if there is one.
+pub fn find(root: &Path, name: &str) -> Option<PathBuf> {
     if !valid_name(name) {
         return None;
     }
-    let f = root()?.join(name).join("config");
+    let f = root.join(name).join("config");
     f.is_file().then_some(f)
 }
 

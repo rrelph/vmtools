@@ -63,6 +63,10 @@ fn check_pss(
     if alg.oid != RSASSA_PSS {
         return Err(format!("{what}: signature algorithm is {}, expected RSASSA-PSS", alg.oid));
     }
+    // The algorithm is written twice, and only the copy inside is signed.
+    if *alg != child.tbs_certificate.signature {
+        return Err(format!("{what}: its two signature algorithms differ"));
+    }
     let params = alg.parameters.as_ref().ok_or_else(|| format!("{what}: PSS parameters missing"))?;
     let params = params.to_der().map_err(|e| format!("{what}: {e}"))?;
     let params =
