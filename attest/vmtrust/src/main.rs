@@ -217,7 +217,13 @@ fn command(args: &[String]) -> Result<(), Fail> {
     match command.as_str() {
         "new" => quick::new(args, servers).map_err(Fail::Usage),
         "setup" => set_up(args, servers),
-        c => parse_args(args.to_vec(), servers, c == "provision").and_then(run).map(|_| ()),
+        c => {
+            let o = parse_args(args.to_vec(), servers, c == "provision")?;
+            let (server, host, jump) = (o.server.clone(), o.target.host.clone(), o.target.jump.clone());
+            run(o)?;
+            quick::ready(server.as_deref(), &host, jump.as_deref());
+            Ok(())
+        }
     }
 }
 
@@ -225,7 +231,7 @@ fn command(args: &[String]) -> Result<(), Fail> {
 fn set_up(args: &[String], servers: Option<PathBuf>) -> Result<(), Fail> {
     let (setup, args) = quick::setup(args, servers.clone()).map_err(Fail::Usage)?;
     let o = parse_args(args, servers, true)?;
-    let host = o.target.host.clone();
+    let (host, jump) = (o.target.host.clone(), o.target.jump.clone());
     let again = |f| match f {
         Fail::Transport(m) => Fail::Transport(format!(
             "{m}\nYour settings are saved. If your VM is still starting, wait a minute and run this again."
@@ -234,7 +240,7 @@ fn set_up(args: &[String], servers: Option<PathBuf>) -> Result<(), Fail> {
     };
     let key = run(o).map_err(again)?.ok_or_else(|| Fail::Usage("setup: nothing was made".into()))?;
     // The VM has its disk: what fails from here on is not the unlock.
-    if let Err(e) = setup.finish(&host, &key) {
+    if let Err(e) = setup.finish(&host, jump.as_deref(), &key) {
         println!("vmtrust: your server is made, but ssh's settings are not: {e}");
     }
     Ok(())

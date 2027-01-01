@@ -14,6 +14,7 @@ use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use snp::codec::hex;
 use snp::sshkey::ed25519_blob_from_line;
@@ -73,6 +74,46 @@ fn random_hex(n: usize) -> Result<String, String> {
         .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b))
         .map_err(|e| format!("/dev/urandom: {e}"))?;
     Ok(hex(&b))
+}
+
+/// How long an unlocked VM gets to let its owner log in.
+const LOGIN_WAIT: Duration = Duration::from_secs(120);
+
+/// Whether a try to log in shows that the VM's own sshd answers: it let us in,
+/// or turned the key down, or showed a host key that ssh does not know. Not
+/// while it says that the system is still starting, nor while nothing is there.
+fn login_answers(let_in: bool, said: &str) -> bool {
+    let_in || ["Permission denied", "Host key verification failed"].iter().any(|s| said.contains(s))
+}
+
+/// Wait until the VM, unlocked and starting its own system, can be logged in
+/// to: try, once a second. `as_user` is the account and its key; without them
+/// the try only asks, and is turned down. False when LOGIN_WAIT is over.
+pub fn wait_for_login(host: &str, jump: Option<&str>, as_user: Option<(&str, &Path)>) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < LOGIN_WAIT {
+        let mut c = Command::new("ssh");
+        c.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ControlPath=none"]).args([
+            "-o",
+            "ForwardAgent=no",
+            "-o",
+            "ClearAllForwardings=yes",
+            "-T",
+        ]);
+        if let Some(j) = jump {
+            c.arg("-J").arg(j);
+        }
+        match as_user {
+            Some((user, key)) => c.arg("-i").arg(key).args(["-o", "IdentitiesOnly=yes", "-l", user]),
+            None => c.args(["-o", "PreferredAuthentications=none"]),
+        };
+        let out = c.arg(host).arg("true").stdin(Stdio::null()).output();
+        if out.is_ok_and(|o| login_answers(o.status.success(), &String::from_utf8_lossy(&o.stderr))) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    false
 }
 
 impl Session {
@@ -223,9 +264,25 @@ impl Drop for Session {
 
 #[cfg(test)]
 mod tests {
-    use super::key_for;
+    use super::{key_for, login_answers};
 
     const FIX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/fixtures/snp/");
+
+    #[test]
+    fn what_shows_that_the_login_answers() {
+        assert!(login_answers(true, ""));
+        assert!(login_answers(false, "ana@192.0.2.7: Permission denied (publickey).\n"));
+        assert!(login_answers(false, "Host key verification failed.\n"));
+        for said in [
+            "",
+            "ssh: connect to host 192.0.2.7 port 22: Connection refused\n",
+            "ssh: connect to host 192.0.2.7 port 22: Operation timed out\n",
+            "\"System is booting up. Unprivileged users are not permitted to log in yet.\"\n",
+            "Connection closed by 192.0.2.7 port 22\n",
+        ] {
+            assert!(!login_answers(false, said), "{said}");
+        }
+    }
 
     #[test]
     fn known_hosts_entry_for_this_destination_only() {

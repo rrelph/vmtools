@@ -487,6 +487,28 @@ fn ssh_settings(server: &str, host: &str, user: &str, mac: bool) -> String {
     )
 }
 
+/// The VM is unlocked, and LOGIN_WAIT went by without a login.
+fn not_yet(login: &str) {
+    say(&format!("It is unlocked, but you cannot log in yet. Try again in a few minutes{login}"));
+    say("If you still cannot, contact its operator");
+}
+
+/// `unlock` or `provision` is done: wait until the owner can log in.
+pub fn ready(server: Option<&str>, host: &str, jump: Option<&str>) {
+    say("your VM is starting its own system; waiting until you can log in");
+    say("(you need not wait: Control-C changes nothing now)");
+    let config = home().and_then(|h| fs::read_to_string(h.join(".ssh/config")).map_err(|e| e.to_string()));
+    // The command, when ssh's settings know the VM by this name.
+    let login = match server {
+        Some(s) if config.is_ok_and(|c| names(&c, &[s])) => format!(": ssh {s}"),
+        _ => String::new(),
+    };
+    match ssh::wait_for_login(host, jump, None) {
+        true => say(&format!("Your VM is ready; you can log in{login}")),
+        false => not_yet(&login),
+    }
+}
+
 /// Whether ssh's settings name any of these already.
 fn names(config: &str, hosts: &[&str]) -> bool {
     config.lines().any(|l| {
@@ -498,7 +520,7 @@ fn names(config: &str, hosts: &[&str]) -> bool {
 impl Setup {
     /// The disk is made: have ssh know the VM by the key that came over the
     /// checked connection, and, if the owner agrees, by its name.
-    pub fn finish(&self, host: &str, login_host_key: &str) -> Result<(), String> {
+    pub fn finish(&self, host: &str, jump: Option<&str>, login_host_key: &str) -> Result<(), String> {
         let Setup { dir, server, user } = self;
         // Made: no longer one that waits for a reply.
         fs::remove_file(dir.join(ENROLLMENT)).map_err(|e| format!("{ENROLLMENT}: {e}"))?;
@@ -527,7 +549,12 @@ impl Setup {
             format!("ssh -i ~/{KEY} {user}@{host}")
         };
         println!();
-        say(&format!("Your server is starting. In half a minute, log in: {login}"));
+        say("your server is starting its own system; waiting until you can log in");
+        if ssh::wait_for_login(host, jump, Some((user, &home()?.join(KEY)))) {
+            say(&format!("Your server is ready. Log in: {login}"));
+        } else {
+            not_yet(&format!(": {login}"));
+        }
         say(&format!("After every restart it waits for you: vmtrust unlock {server}"));
         Ok(())
     }

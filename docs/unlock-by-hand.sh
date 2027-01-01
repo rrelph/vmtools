@@ -40,8 +40,9 @@
 # A test runs this and vmtrust on the same good and bad reports and fails
 # if they disagree (attest/vmtrust/src/by_hand.rs). What vmtrust has
 # and this does not: --step's explanations (though this too shows what it is
-# about to send before a --provision), a cache of AMD's certificates, and a
-# look at your own certificate before it connects.
+# about to send before a --provision), a cache of AMD's certificates, a look at
+# your own certificate before it connects, and a wait, once the VM is unlocked,
+# until you can log in.
 #
 # For bash 3.2 and later, and OpenSSL or LibreSSL: what a Mac comes with.
 set -euo pipefail
