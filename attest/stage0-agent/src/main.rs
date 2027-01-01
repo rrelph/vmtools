@@ -15,6 +15,9 @@
 //!                            initrd (section 10.2), and locks the disk again;
 //!                            prints the result. Any failure locks the disk
 //!                            again and leaves the VM waiting.
+//!   provision                a new VM's disk, made from the published master
+//!                            image (provision.rs), then started as `unlock`
+//!                            would start it.
 //!
 //! It writes nothing that outlives it except, after a successful unlock, the
 //! flag that releases the boot (`UNLOCKED`), which holds no secret. The key is
@@ -23,6 +26,8 @@
 //! 0's local-top script then stops sshd and runs `stage0-agent --kexec`, which
 //! starts the loaded kernel; nothing of stage 0 survives that but the loaded
 //! kernel, initrd and command line.
+
+mod provision;
 
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
@@ -57,6 +62,10 @@ const MAPPER_NAME: &str = "stage0_crypt";
 /// points its cryptroot script there instead of its crypttab.
 const KEY_DIR: &str = "cryptroot";
 const KEY_FILE: &str = "cryptroot/stage0.key";
+/// The volume of a VM made by `provision` holds its root file system itself,
+/// with no LVM in it, and is opened by this name in the VM's own system. A
+/// stage 0 for such VMs has root=/dev/mapper/<this> on its command line.
+const ROOT_NAME: &str = "vmroot";
 const KEXEC_LOADED: &str = "/sys/kernel/kexec_loaded";
 const MAX_KEY: usize = 8192;
 /// Output format version, first line of every successful reply.
@@ -87,7 +96,8 @@ fn main() -> ExitCode {
         match words[..] {
             ["attest", nonce] => attest(nonce),
             ["unlock"] => unlock(),
-            _ => Err("usage: attest <64 hex digits> | unlock".into()),
+            ["provision"] => provision_and_start(),
+            _ => Err("usage: attest <64 hex digits> | unlock | provision".into()),
         }
     };
     match r {
@@ -203,13 +213,36 @@ fn tsm_report(report_data: &[u8; 64]) -> Result<Vec<u8>> {
     Ok(raw)
 }
 
-fn unlock() -> Result<()> {
-    // One unlock at a time. The lock file is empty.
+/// One request that touches the disk at a time. The lock file is empty.
+fn lock_disk() -> Result<File> {
     let lock = File::create(LOCK).map_err(|e| format!("{LOCK}: {e}"))?;
     lock.lock().map_err(|e| format!("{LOCK}: {e}"))?;
     if Path::new(UNLOCKED).exists() {
         return Err("the disk is already unlocked".into());
     }
+    Ok(lock)
+}
+
+/// A new disk, then its first start. Only on a stage 0 whose measured command
+/// line is for such a disk: on any other the VM could not start from it.
+fn provision_and_start() -> Result<()> {
+    let _lock = lock_disk()?;
+    if !root_is_the_volume(&root_device()?) {
+        return Err("this unlock system is for VMs that were installed, and makes no new ones".into());
+    }
+    let (dev, mut key, host_key) = provision::provision()?;
+    // The disk is made and stays made: say so, whatever the start does.
+    let reply = format!("login-host-key {host_key}\n");
+    let opened = open_luks(&dev, &key);
+    if let Err(e) = opened {
+        wipe(&mut key);
+        return Err(e);
+    }
+    start(&dev, &mut key, "stage0-provision", &reply)
+}
+
+fn unlock() -> Result<()> {
+    let _lock = lock_disk()?;
 
     let mut key = Vec::with_capacity(MAX_KEY + 1);
     let n = io::stdin().take(MAX_KEY as u64 + 1).read_to_end(&mut key);
@@ -227,11 +260,17 @@ fn unlock() -> Result<()> {
         }
     };
 
+    start(&dev, &mut key, "stage0-unlock", "")
+}
+
+/// Hands over to the guest's own system on the volume that `key` has just
+/// opened, replies, and releases the boot. Wipes the key.
+fn start(dev: &Path, key: &mut Vec<u8>, reply: &str, more: &str) -> Result<()> {
     // The key opened the volume. The guest boots its own kernel, from its own
     // disk (design section 10.2): load it now, while the key is at hand for
     // the guest's initramfs, which opens the volume again.
-    let loaded = load_guest(&dev, &key);
-    wipe(&mut key);
+    let loaded = load_guest(dev, key);
+    wipe(key);
     let closed = close_luks();
     let kernel = match loaded {
         Ok(k) => k,
@@ -251,7 +290,7 @@ fn unlock() -> Result<()> {
     // Reply first: the flag releases the boot, and local-top then stops sshd.
     // A reply that cannot be written does not undo the unlock.
     let mut out = io::stdout().lock();
-    let _ = write!(out, "stage0-unlock {PROTOCOL}\nunlocked {}\n", dev.display()).and_then(|_| out.flush());
+    let _ = write!(out, "{reply} {PROTOCOL}\nunlocked {}\n{more}", dev.display()).and_then(|_| out.flush());
     kmsg(&format!("{} unlocked; the guest's {kernel} is loaded to start", dev.display()));
     fs::write(UNLOCKED, format!("{}\n", dev.display())).map_err(|e| {
         unload_kernel();
@@ -298,16 +337,17 @@ fn run(prog: &str, args: &[&str]) -> Result<()> {
 fn load_guest(dev: &Path, key: &[u8]) -> Result<String> {
     let uuid = run_output(CRYPTSETUP, &["luksUUID", path_str(dev)?])?.trim().to_string();
     let cmdline = fs::read_to_string("/proc/cmdline").map_err(|e| format!("/proc/cmdline: {e}"))?;
-    let root = cmdline
-        .split_ascii_whitespace()
-        .find_map(|w| w.strip_prefix("root="))
-        .filter(|r| r.starts_with("/dev/"))
-        .ok_or("the kernel command line has no root=/dev/... to mount")?;
-
-    run(LVM, &["vgchange", "-a", "y", "--sysinit"])?;
+    let root = root_device()?;
+    let root = if root_is_the_volume(&root) {
+        // Open here under stage 0's own name.
+        format!("/dev/mapper/{MAPPER_NAME}")
+    } else {
+        run(LVM, &["vgchange", "-a", "y", "--sysinit"])?;
+        root
+    };
     // No udev in stage 0: LVM makes the node itself, but not always at once.
     let mut tries = 0;
-    while !Path::new(root).exists() {
+    while !Path::new(&root).exists() {
         if tries == 50 {
             return Err(format!("{root} did not appear after the unlock"));
         }
@@ -315,7 +355,7 @@ fn load_guest(dev: &Path, key: &[u8]) -> Result<String> {
         tries += 1;
     }
     fs::create_dir(GUEST_ROOT).map_err(|e| format!("{GUEST_ROOT}: {e}"))?;
-    run(MOUNT, &["-o", "ro", root, GUEST_ROOT]).inspect_err(|_| {
+    run(MOUNT, &["-o", "ro", &root, GUEST_ROOT]).inspect_err(|_| {
         let _ = fs::remove_dir(GUEST_ROOT);
     })?;
     let mounted = Mounted(GUEST_ROOT);
@@ -357,6 +397,21 @@ fn load_guest(dev: &Path, key: &[u8]) -> Result<String> {
     loaded?;
     drop(mounted);
     Ok(kernel_name)
+}
+
+/// The command line's root=, which is measured.
+fn root_device() -> Result<String> {
+    let cmdline = fs::read_to_string("/proc/cmdline").map_err(|e| format!("/proc/cmdline: {e}"))?;
+    cmdline
+        .split_ascii_whitespace()
+        .find_map(|w| w.strip_prefix("root="))
+        .filter(|r| r.starts_with("/dev/"))
+        .map(str::to_string)
+        .ok_or_else(|| "the kernel command line has no root=/dev/... to mount".to_string())
+}
+
+fn root_is_the_volume(root: &str) -> bool {
+    root.strip_prefix("/dev/mapper/") == Some(ROOT_NAME)
 }
 
 fn path_str(p: &Path) -> Result<&str> {

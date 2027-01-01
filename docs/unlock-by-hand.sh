@@ -12,6 +12,12 @@
 #                         nonce.bin, report.bin, session-hostkey.pub and
 #                         vcek.der (or vcek.pem), as vmt-unlock keeps them
 #
+#   unlock-by-hand.sh [options] --provision --hostname NAME --login-user NAME
+#                     [--login-key FILE] [--image B:S:H] <config>
+#                         a new VM, once: attest, check, then have it make its
+#                         encrypted disk from the master image, with a
+#                         passphrase you choose, and start it
+#
 #   --min-abi MAJ.MIN     minimum guest policy ABI (default 0.0)
 #   --no-smt              refuse a policy that allows SMT
 #   --chip-id HEX         accept only this chip (repeat for more than one)
@@ -21,8 +27,8 @@
 #                         kept anyway, in ./unlock-by-hand-evidence-<time>)
 #
 # <config> is vmt-unlock's own file, ~/.config/vmt-unlock/<server>/config:
-# host, port, user, jump, identity, certificate, unlock-key, min-tcb and
-# measurement. UNLOCK_BY_HAND_VCEK=<file> uses an AMD certificate (DER) you
+# host, port, user, jump, identity, certificate, unlock-key, min-tcb,
+# measurement and image. UNLOCK_BY_HAND_VCEK=<file> uses an AMD certificate (DER) you
 # already have instead of fetching it; it is checked just the same.
 #
 # Exit status, as vmt-unlock's: 0 unlocked (or, with --verify, every check
@@ -98,7 +104,7 @@ key_file() {
 }
 
 # ---------------------------------------------------------------- config ---
-C_host="" C_port="" C_user="" C_jump="" C_identity="" C_certificate="" C_unlock_key="" C_min_tcb=""
+C_host="" C_port="" C_user="" C_jump="" C_identity="" C_certificate="" C_unlock_key="" C_min_tcb="" C_image=""
 MEASUREMENTS=""
 read_config() {  # every line key = value; # starts a comment; no surprises
     local line k v n=0 seen=" " nb=$'\xc2\xa0'   # a pasted non-breaking space
@@ -126,6 +132,7 @@ read_config() {  # every line key = value; # starts a comment; no surprises
             certificate) C_certificate="$(path "$v")" ;;
             unlock-key) C_unlock_key="$(path "$v")" ;;
             min-tcb) C_min_tcb="$v" ;;
+            image) C_image="$v" ;;
             *) die 2 "$CONFIG:$n: unknown key $k" ;;
         esac
     done < "$CONFIG"
@@ -387,17 +394,44 @@ keep() {
     echo "evidence kept in $1"
 }
 
+# new_vm: what --provision asks for, as text in the file `request`: five
+# lines, an empty one, and then, when it is sent, the passphrase.
+new_vm() {
+    local blocks salt hash rest key
+    case "$HOSTNAME_" in ''|*[!a-z0-9-]*|-*|*-) usage "--hostname: lowercase letters, digits and hyphens" ;; esac
+    [ "${#HOSTNAME_}" -le 63 ] || usage "--hostname: 63 characters at most"
+    case "$LOGIN_USER" in ''|*[!a-z0-9_-]*|[!a-z_]*) usage "--login-user: lowercase letters, digits, _ and -" ;; esac
+    [ "${#LOGIN_USER}" -le 32 ] || usage "--login-user: 32 characters at most"
+    IMAGE="${IMAGE:-$C_image}"
+    IFS=: read -r blocks salt hash rest <<< "$IMAGE"
+    case "$blocks" in ''|*[!0-9]*) false ;; *[1-9]*) [ "${#blocks}" -le 10 ] ;; *) false ;; esac \
+        && is_hex "$salt" 64 && is_hex "$hash" 64 && [ "$IMAGE" = "$blocks:$salt:$hash" ] \
+        || die 2 "image: expected <blocks>:<salt>:<root hash>, in $CONFIG or with --image"
+    [ -n "$LOGIN_KEY$C_identity" ] || usage "--provision needs --login-key"
+    LOGIN_KEY="${LOGIN_KEY:-$C_identity.pub}"
+    key_file "$LOGIN_KEY" > /dev/null || die 2 "$LOGIN_KEY: expected exactly one ssh-ed25519 public key"
+    key="$(grep '[^[:space:]]' "$LOGIN_KEY" | tr '\r' ' ' | awk '{print $1, $2}')"
+    printf 'stage0-provision 1\nimage %s\nhostname %s\nuser %s\nlogin-key %s\n\n' \
+        "$IMAGE" "$HOSTNAME_" "$LOGIN_USER" "$key" > "$W/request"
+}
+
 # ------------------------------------------------------------------ main ---
+COMMAND=unlock HOSTNAME_="" LOGIN_USER="" LOGIN_KEY="" IMAGE=""
 VERIFY="" CONFIG="" KEY_FILE="" SAVE="" SMT_ALLOWED=1 MIN_ABI=0 CHIPS=""
 usage() { die 2 "$1 (the comment at the top of this script lists the options)"; }
 while [ $# -gt 0 ]; do
     case "$1" in
-        --verify|--min-abi|--chip-id|--key-file|--save) [ $# -ge 2 ] && [ -n "$2" ] || usage "$1 needs a value" ;;
+        --verify|--min-abi|--chip-id|--key-file|--save|--hostname|--login-user|--login-key|--image) [ $# -ge 2 ] && [ -n "$2" ] || usage "$1 needs a value" ;;
     esac
     case "$1" in
         --verify) VERIFY="$2"; shift ;;
         --key-file) KEY_FILE="$2"; shift ;;
         --save) SAVE="$2"; shift ;;
+        --provision) COMMAND=provision ;;
+        --hostname) HOSTNAME_="$2"; shift ;;
+        --login-user) LOGIN_USER="$2"; shift ;;
+        --login-key) LOGIN_KEY="$2"; shift ;;
+        --image) IMAGE="$2"; shift ;;
         --no-smt) SMT_ALLOWED=0 ;;
         --min-abi)
             case "$2" in *.*) ;; *) usage "--min-abi: MAJOR.MINOR" ;; esac
@@ -412,6 +446,8 @@ while [ $# -gt 0 ]; do
     shift
 done
 [ -n "$CONFIG" ] || usage "no config given"
+[ "$COMMAND" = provision ] || [ -z "$HOSTNAME_$LOGIN_USER$LOGIN_KEY$IMAGE" ] \
+    || usage "--hostname, --login-user, --login-key and --image go with --provision"
 for t in ssh ssh-keygen openssl curl od dd sed awk fold; do
     command -v "$t" > /dev/null || die 2 "needs $t"
 done
@@ -434,6 +470,8 @@ if [ -n "$VERIFY" ]; then
     exit 0
 fi
 
+: > "$W/request"   # for unlock, nothing but the passphrase is sent
+[ "$COMMAND" = unlock ] || new_vm
 if [ -n "$KEY_FILE" ]; then
     [ -r "$KEY_FILE" ] && { [ ! -f "$KEY_FILE" ] || [ -s "$KEY_FILE" ]; } || die 2 "$KEY_FILE: not readable, or empty"
 fi
@@ -516,19 +554,44 @@ cat "$W/verdict.txt"
 [ -z "$SAVE" ] || keep "$SAVE"
 
 # Every check passed. The passphrase goes as its bytes, with no newline, on
-# the SAME connection. printf is part of bash, so it is in no process list.
-echo "every check passed; sending the disk passphrase"
+# the SAME connection, after the request if there is one. printf is part of
+# bash, so it is in no process list.
+read_pass() {  # read_pass <prompt>: sets pass
+    IFS= read -r -s -p "$1" pass < /dev/tty || die 2 "no terminal to ask for the passphrase on"
+    echo; pass="${pass%$'\r'}"
+    [ -n "$pass" ] || die 2 "no passphrase entered"
+}
+if [ "$COMMAND" = unlock ]; then
+    echo "every check passed; sending the disk passphrase"
+    [ -n "$KEY_FILE" ] || read_pass "Disk passphrase: "
+else
+    echo "every check passed; your VM will make its encrypted disk, which takes a minute or two"
+    while [ -z "$KEY_FILE" ]; do
+        read_pass "Choose a disk passphrase: "; first="$pass"
+        read_pass "The same again: "
+        [ "$first" != "$pass" ] || break
+        echo "They differ. Try again."
+    done
+    first=""
+fi
 SENT="the disk passphrase may have been sent"
 ok=0
 if [ -n "$KEY_FILE" ]; then
-    ask unlock < "$KEY_FILE" > "$W/unlocked" || ok=1
+    cat "$W/request" "$KEY_FILE" | ask "$COMMAND" > "$W/unlocked" || ok=1
 else
-    IFS= read -r -s -p "Disk passphrase: " pass < /dev/tty || die 2 "no terminal to ask for the passphrase on"
-    echo; pass="${pass%$'\r'}"
-    [ -n "$pass" ] || die 2 "no passphrase entered"
-    printf '%s' "$pass" | ask unlock > "$W/unlocked" || ok=1
+    { cat "$W/request"; printf '%s' "$pass"; } | ask "$COMMAND" > "$W/unlocked" || ok=1
     pass=""
 fi
-[ "$ok" = 0 ] && awk 'NR == 1 && $0 == "stage0-unlock 1" {a = 1} NR == 2 && /^unlocked / {b = 1; print "VM: " $0}
+[ "$ok" = 0 ] && awk -v first="stage0-$COMMAND 1" \
+    'NR == 1 && $0 == first {a = 1} NR == 2 && /^unlocked / {b = 1; print "VM: " $0}
     END {exit !(a && b)}' "$W/unlocked" || die 4 "the VM did not unlock"
+if [ "$COMMAND" = provision ]; then
+    # The key the new VM's own SSH server will have, told on this connection.
+    sed -n '3s/^login-host-key //p' "$W/unlocked" > "$W/login.pub"
+    key_file "$W/login.pub" > /dev/null \
+        || die 4 "its disk was made, but it did not say what its login host key is"
+    echo "your VM's login host key: $(ssh-keygen -lf "$W/login.pub" | awk '{print $2}')"
+    echo "for ~/.ssh/known_hosts, so that your first login checks it:"
+    echo "$C_host $(cat "$W/login.pub")"
+fi
 CLEAN=1

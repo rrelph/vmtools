@@ -190,3 +190,18 @@ pub fn read_passphrase(prompt: &str) -> Result<Vec<u8>, String> {
     }
     Ok(out)
 }
+
+/// Ask for a passphrase being chosen: twice, until both are the same.
+pub fn new_passphrase() -> Result<Vec<u8>, String> {
+    loop {
+        let mut a = read_passphrase("Choose a disk passphrase: ")?;
+        let mut b = read_passphrase("The same again: ")?;
+        let same = a == b;
+        b.fill(0);
+        if same {
+            return Ok(a);
+        }
+        a.fill(0);
+        eprintln!("They differ. Try again.");
+    }
+}

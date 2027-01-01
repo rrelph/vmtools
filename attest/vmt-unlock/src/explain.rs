@@ -146,6 +146,16 @@ running with its protections on, at the other end of this connection, right
 now. The tool will now ask for your disk passphrase and send it over this
 same connection. The VM opens your disk and starts its own system.";
 
+pub const PASSED_NEW: &str = "\
+Every check passed. Your VM has proved it is the unmodified unlock system,
+running with its protections on, at the other end of this connection, right
+now. The tool will now ask you to choose a disk passphrase, and send it over
+this same connection, with the fingerprint of the master image you expect.
+The VM makes its own encryption key, copies the image to its encrypted disk,
+checking every block against your fingerprint, and starts from it. We never
+see the key or the passphrase, and without the passphrase nobody can open
+the disk, you included: keep it safe.";
+
 pub const FAILED: &str = "\
 STOP. At least one check failed, so your passphrase was NOT sent.
 

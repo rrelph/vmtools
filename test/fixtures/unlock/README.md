@@ -14,3 +14,8 @@ here is secret.
 ```sh
 docs/unlock-by-hand.sh --verify test/fixtures/unlock test/fixtures/unlock/config
 ```
+
+`provision-request` is not evidence: it is the text of a `provision` request
+(`docs/unlock-exchange.md`, *A new VM*) that the tests hold vmt-unlock, the
+script and stage 0 to, and `login-key.pub` is the key in it, which nobody
+has the private half of.
