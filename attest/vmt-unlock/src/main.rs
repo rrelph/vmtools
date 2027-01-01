@@ -205,7 +205,13 @@ fn set_up(args: &[String]) -> Result<(), Fail> {
     let (setup, args) = quick::setup(args, config::root()).map_err(Fail::Usage)?;
     let o = parse_args(args, config::root())?;
     let host = o.target.host.clone();
-    let key = run(o)?.ok_or_else(|| Fail::Usage("setup: nothing was made".into()))?;
+    let again = |f| match f {
+        Fail::Transport(m) => Fail::Transport(format!(
+            "{m}\nYour settings are saved. If your VM is still starting, wait a minute and run this again."
+        )),
+        f => f,
+    };
+    let key = run(o).map_err(again)?.ok_or_else(|| Fail::Usage("setup: nothing was made".into()))?;
     // The VM has its disk: what fails from here on is not the unlock.
     if let Err(e) = setup.finish(&host, &key) {
         println!("vmt-unlock: your server is made, but ssh's settings are not: {e}");
