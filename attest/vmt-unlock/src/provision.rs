@@ -42,7 +42,7 @@ fn read_password(f: &Path) -> Result<Vec<u8>, String> {
     }
 }
 
-fn valid_image(s: &str) -> bool {
+pub fn valid_image(s: &str) -> bool {
     let f: Vec<&str> = s.split(':').collect();
     let [blocks, salt, root_hash] = f[..] else { return false };
     let sha256 = |h: &str| unhex(h).is_some_and(|v| v.len() == 32);
@@ -50,14 +50,14 @@ fn valid_image(s: &str) -> bool {
     number && blocks.bytes().any(|b| b != b'0') && sha256(salt) && sha256(root_hash)
 }
 
-fn valid_hostname(s: &str) -> bool {
+pub fn valid_hostname(s: &str) -> bool {
     (1..=63).contains(&s.len())
         && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         && !s.starts_with('-')
         && !s.ends_with('-')
 }
 
-fn valid_user(s: &str) -> bool {
+pub fn valid_user(s: &str) -> bool {
     (1..=32).contains(&s.len())
         && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
         && s.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')

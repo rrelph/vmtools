@@ -114,6 +114,18 @@ fn pause() {
     }
 }
 
+/// A question whose usual answer is yes. Without a terminal, the answer is no.
+pub fn yes(question: &str) -> bool {
+    let Ok(tty) = OpenOptions::new().read(true).write(true).open("/dev/tty") else {
+        println!("{question}(no terminal to ask on: no)");
+        return false;
+    };
+    let _ = (&tty).write_all(question.as_bytes());
+    let mut line = String::new();
+    let read = BufReader::new(&tty).read_line(&mut line);
+    read.is_ok_and(|n| n > 0) && matches!(line.trim().to_ascii_lowercase().as_str(), "" | "y" | "yes")
+}
+
 // --- the passphrase prompt ---------------------------------------------------
 
 static ECHO_OFF: AtomicBool = AtomicBool::new(false);

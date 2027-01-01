@@ -59,6 +59,14 @@ pub struct Session {
     pub host_key_line: String,
 }
 
+/// Whether the SSH agent holds this key.
+pub fn agent_holds(blob: &[u8]) -> bool {
+    let listed = Command::new("ssh-add").arg("-L").stderr(Stdio::null()).output();
+    listed.is_ok_and(|o| {
+        String::from_utf8_lossy(&o.stdout).lines().any(|l| ed25519_blob_from_line(l).as_deref() == Some(blob))
+    })
+}
+
 fn random_hex(n: usize) -> Result<String, String> {
     let mut b = vec![0; n];
     fs::File::open("/dev/urandom")
@@ -143,15 +151,7 @@ impl Session {
         let line = fs::read_to_string(unlock_key).map_err(|e| format!("{}: {e}", unlock_key.display()))?;
         let blob = ed25519_blob_from_line(line.trim()).ok_or("the server unlock key is not ssh-ed25519")?;
         let id = self.target.identity.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
-        let listed = Command::new("ssh-add").arg("-L").stderr(Stdio::null()).output();
-        let held = listed
-            .map(|o| {
-                String::from_utf8_lossy(&o.stdout)
-                    .lines()
-                    .any(|l| ed25519_blob_from_line(l) == Some(blob.clone()))
-            })
-            .unwrap_or(false);
-        if !held {
+        if !agent_holds(&blob) {
             return Err(format!(
                 "your SSH agent does not hold your key {id}, which signs this unlock (a solo server).\n\
                  Add it, then run vmt-unlock again: on a Mac, ssh-add --apple-use-keychain {id}\n\

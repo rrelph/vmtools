@@ -9,6 +9,7 @@ mod config;
 mod explain;
 mod kds;
 mod provision;
+mod quick;
 mod ssh;
 mod ui;
 
@@ -31,6 +32,15 @@ const USAGE: &str = "\
 usage: vmt-unlock [options] <server>
        vmt-unlock --provision --hostname NAME --login-user NAME <server>
        vmt-unlock [options] [user@]host
+       vmt-unlock new <server> [--solo] [--login-user NAME]
+       vmt-unlock setup <server> [options]
+
+  new and setup are a new server in two commands. `new` makes the keys you
+  lack, showing each command it runs, and prints what to enroll with; with
+  --solo, only you will ever unlock the server, with your SSH key, and it gets
+  no unlock key of its own. `setup` asks for the operator's reply, saves the
+  settings, and does what --provision does, with the same checks; then ssh
+  knows the server.
 
   <server> is a folder of yours, ~/.config/vmt-unlock/<server>/, whose
   `config` names the VM, your key, the server unlock key and the accepted
@@ -159,7 +169,11 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let t0 = Instant::now();
-    let r = parse_args(args, config::root()).and_then(run);
+    let r = match args.first().map(String::as_str) {
+        Some("new") if args.len() > 1 => quick::new(&args[1..], config::root()).map_err(Fail::Usage),
+        Some("setup") if args.len() > 1 => set_up(&args[1..]),
+        _ => parse_args(args, config::root()).and_then(run).map(|_| ()),
+    };
     let code = match r {
         Ok(()) => 0,
         Err(Fail::Usage(m)) => {
@@ -181,6 +195,19 @@ fn main() -> ExitCode {
     };
     println!("vmt-unlock: total {} ms", t0.elapsed().as_millis());
     ExitCode::from(code)
+}
+
+/// `vmt-unlock setup`: `--provision`, with what goes before and after it.
+fn set_up(args: &[String]) -> Result<(), Fail> {
+    let (setup, args) = quick::setup(args, config::root()).map_err(Fail::Usage)?;
+    let o = parse_args(args, config::root())?;
+    let host = o.target.host.clone();
+    let key = run(o)?.ok_or_else(|| Fail::Usage("setup: nothing was made".into()))?;
+    // The VM has its disk: what fails from here on is not the unlock.
+    if let Err(e) = setup.finish(&host, &key) {
+        println!("vmt-unlock: your server is made, but ssh's settings are not: {e}");
+    }
+    Ok(())
 }
 
 /// `servers` is the folder the servers' own folders are in.
@@ -495,7 +522,8 @@ fn read_key(src: &KeySource) -> Result<Vec<u8>, Fail> {
     Ok(k)
 }
 
-fn run(o: Opts) -> Result<(), Fail> {
+/// What `--provision` returns is the new VM's login host key, type and base64.
+fn run(o: Opts) -> Result<Option<String>, Fail> {
     let mut ui = Ui::new(o.step);
     // A file is read first, so a wrong path fails before anything connects.
     // The other sources are read only once every check has passed.
@@ -634,6 +662,7 @@ fn run(o: Opts) -> Result<(), Fail> {
         return Err(Fail::Refused(String::from_utf8_lossy(&out.stderr).trim().to_string()));
     }
     ui.say(&format!("VM: {}", text.lines().nth(1).unwrap_or("")));
+    let mut login_host_key = None;
     if o.provision.is_some() {
         // It came over the attested channel: this is how the first login knows
         // it has reached the same VM.
@@ -643,9 +672,10 @@ fn run(o: Opts) -> Result<(), Fail> {
         ui.say(&format!("your VM's login host key: {}", fingerprint(&blob)));
         ui.say("for ~/.ssh/known_hosts, so that your first login checks it:");
         println!("{} {line}", t.host);
+        login_host_key = Some(line);
     }
     ui.note(if o.provision.is_some() { explain::DONE_NEW } else { explain::DONE });
-    Ok(())
+    Ok(login_host_key)
 }
 
 fn save(
