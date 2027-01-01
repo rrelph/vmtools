@@ -22,6 +22,22 @@ VM, to catch your passphrase. The checks below catch that.
 Nothing secret is sent until every check has passed. You can stop at any
 pause with Ctrl-C, and your passphrase stays with you.";
 
+pub const INTRO_NEW: &str = "\
+Your new VM has an empty disk. This tool has the VM make its own encrypted
+disk, from a published system image, with a passphrase you choose. It asks
+only after the VM has proved, with a certificate from AMD, exactly what it is
+and that it is running on a real AMD confidential-computing processor with
+its protections on.
+
+The proof matters because the server your VM runs on is not trusted, and
+that includes us, the provider. Someone who controls the server could try
+to start a VM with its protections off, or pretend to be your VM, to catch
+your passphrase. The checks below catch that.
+
+Nothing secret is sent until every check has passed, and you are shown what
+will be sent before it is. You can stop at any pause or question with
+Ctrl-C.";
+
 pub const CONNECT: &str = "\
 The tool now opens one secure (SSH) connection to your VM's unlock service.
 The server carries the connection but cannot read it or change it. Your VM
@@ -146,15 +162,36 @@ running with its protections on, at the other end of this connection, right
 now. The tool will now ask for your disk passphrase and send it over this
 same connection. The VM opens your disk and starts its own system.";
 
+/// `{request}` stands for the request's own lines.
 pub const PASSED_NEW: &str = "\
 Every check passed. Your VM has proved it is the unmodified unlock system,
 running with its protections on, at the other end of this connection, right
-now. The tool will now ask you to choose a disk passphrase, and send it over
-this same connection, with the fingerprint of the master image you expect.
-The VM makes its own encryption key, copies the image to its encrypted disk,
-checking every block against your fingerprint, and starts from it. We never
-see the key or the passphrase, and without the passphrase nobody can open
-the disk, you included: keep it safe.";
+now. This is what the tool will send it, over this same connection, and to
+nobody else. First, as written here:
+{request}
+
+  image      the fingerprint of the master image, the published system your
+             VM starts as. The VM checks every block it copies against this.
+  hostname   your VM's name for itself
+  user       your account on it
+  login-key  the public half of the SSH key you will log in with. The VM
+             lets in nobody else.
+
+And two secrets, which the tool now asks you to choose. Nothing shows while
+you type, and nothing is sent until you have typed both.
+
+  Your account's password. Your VM asks for it when you use sudo, the
+  command for administering it. It does not log anybody in: only your SSH
+  key does. The VM stores a hash of it, which confirms the password but
+  cannot be turned back into it, on the encrypted disk.
+
+  Your disk passphrase. You will type it each time your VM starts. Make it
+  different from the password, and long: it is what protects a copied disk.
+
+Your VM makes its own encryption key, copies the image to its encrypted
+disk, and starts from it. We never see the key, the password or the
+passphrase. Without the passphrase nobody can open the disk, you included:
+keep it safe.";
 
 pub const FAILED: &str = "\
 STOP. At least one check failed, so your passphrase was NOT sent.
@@ -168,3 +205,10 @@ pub const DONE: &str = "\
 Your VM is starting its own system. In a minute or so you can log in as
 usual. When you do, SSH must accept your VM's login key without any warning.
 If it warns that the key has changed, treat that as a security event too.";
+
+pub const DONE_NEW: &str = "\
+Your VM is starting its own system. In a minute or so you can log in, as the
+user above. The first time, SSH shows you a fingerprint and asks whether to
+go on: it must be the login host key above, in every character. After that,
+SSH must never warn that the key has changed. If either is not so, treat it
+as a security event.";

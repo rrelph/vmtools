@@ -13,10 +13,12 @@
 #                         vcek.der (or vcek.pem), as vmt-unlock keeps them
 #
 #   unlock-by-hand.sh [options] --provision --hostname NAME --login-user NAME
-#                     [--login-key FILE] [--image B:S:H] <config>
-#                         a new VM, once: attest, check, then have it make its
-#                         encrypted disk from the master image, with a
-#                         passphrase you choose, and start it
+#                     [--login-key FILE] [--password-file FILE]
+#                     [--image B:S:H] <config>
+#                         a new VM, once: attest, check, then show what will
+#                         be sent, ask you to choose your account's password
+#                         and a disk passphrase, and have the VM make its
+#                         encrypted disk from the master image and start it
 #
 #   --min-abi MAJ.MIN     minimum guest policy ABI (default 0.0)
 #   --no-smt              refuse a policy that allows SMT
@@ -37,8 +39,9 @@
 #
 # A test runs this and vmt-unlock on the same good and bad reports and fails
 # if they disagree (attest/vmt-unlock/src/by_hand.rs). What vmt-unlock has
-# and this does not: --step's explanations, a cache of AMD's certificates,
-# and a look at your own certificate before it connects.
+# and this does not: --step's explanations (though this too shows what it is
+# about to send before a --provision), a cache of AMD's certificates, and a
+# look at your own certificate before it connects.
 #
 # For bash 3.2 and later, and OpenSSL or LibreSSL: what a Mac comes with.
 set -euo pipefail
@@ -395,9 +398,10 @@ keep() {
 }
 
 # new_vm: what --provision asks for, as text in the file `request`: five
-# lines, an empty one, and then, when it is sent, the passphrase.
+# lines and an empty one. When it is sent, the account's password follows, on
+# a line of its own, and then the disk passphrase.
 new_vm() {
-    local blocks salt hash rest key
+    local blocks salt hash rest key   # and `password`, if it is in a file
     case "$HOSTNAME_" in ''|*[!a-z0-9-]*|-*|*-) usage "--hostname: lowercase letters, digits and hyphens" ;; esac
     [ "${#HOSTNAME_}" -le 63 ] || usage "--hostname: 63 characters at most"
     case "$LOGIN_USER" in ''|*[!a-z0-9_-]*|[!a-z_]*) usage "--login-user: lowercase letters, digits, _ and -" ;; esac
@@ -413,15 +417,25 @@ new_vm() {
     key="$(grep '[^[:space:]]' "$LOGIN_KEY" | tr '\r' ' ' | awk '{print $1, $2}')"
     printf 'stage0-provision 1\nimage %s\nhostname %s\nuser %s\nlogin-key %s\n\n' \
         "$IMAGE" "$HOSTNAME_" "$LOGIN_USER" "$key" > "$W/request"
+    [ -n "$PASSWORD_FILE" ] || return 0
+    [ -r "$PASSWORD_FILE" ] && [ ! -d "$PASSWORD_FILE" ] || die 2 "cannot read $PASSWORD_FILE"
+    # Its bytes, less the line's ending, as hex first: bash drops zero bytes.
+    hash="$(od -An -tx1 -v < "$PASSWORD_FILE" | tr -d ' \n')"
+    hash="${hash%0a}"; hash="${hash%0d}"
+    password="$(printf '%s' "$hash" | unhex)"
+    [ "${#hash}" = "$((${#password} * 2))" ] && password_ok \
+        || die 2 "$PASSWORD_FILE: expected a password on one line, 256 bytes at most"
 }
+# password_ok: what stage 0 takes: one line, and nothing a terminal acts on.
+password_ok() { [ -n "$password" ] && [ "${#password}" -le 256 ] && case "$password" in *[[:cntrl:]]*) false ;; esac; }
 
 # ------------------------------------------------------------------ main ---
-COMMAND=unlock HOSTNAME_="" LOGIN_USER="" LOGIN_KEY="" IMAGE=""
+COMMAND=unlock HOSTNAME_="" LOGIN_USER="" LOGIN_KEY="" IMAGE="" PASSWORD_FILE="" password=""
 VERIFY="" CONFIG="" KEY_FILE="" SAVE="" SMT_ALLOWED=1 MIN_ABI=0 CHIPS=""
 usage() { die 2 "$1 (the comment at the top of this script lists the options)"; }
 while [ $# -gt 0 ]; do
     case "$1" in
-        --verify|--min-abi|--chip-id|--key-file|--save|--hostname|--login-user|--login-key|--image) [ $# -ge 2 ] && [ -n "$2" ] || usage "$1 needs a value" ;;
+        --verify|--min-abi|--chip-id|--key-file|--save|--hostname|--login-user|--login-key|--password-file|--image) [ $# -ge 2 ] && [ -n "$2" ] || usage "$1 needs a value" ;;
     esac
     case "$1" in
         --verify) VERIFY="$2"; shift ;;
@@ -431,6 +445,7 @@ while [ $# -gt 0 ]; do
         --hostname) HOSTNAME_="$2"; shift ;;
         --login-user) LOGIN_USER="$2"; shift ;;
         --login-key) LOGIN_KEY="$2"; shift ;;
+        --password-file) PASSWORD_FILE="$2"; shift ;;
         --image) IMAGE="$2"; shift ;;
         --no-smt) SMT_ALLOWED=0 ;;
         --min-abi)
@@ -446,8 +461,8 @@ while [ $# -gt 0 ]; do
     shift
 done
 [ -n "$CONFIG" ] || usage "no config given"
-[ "$COMMAND" = provision ] || [ -z "$HOSTNAME_$LOGIN_USER$LOGIN_KEY$IMAGE" ] \
-    || usage "--hostname, --login-user, --login-key and --image go with --provision"
+[ "$COMMAND" = provision ] || [ -z "$HOSTNAME_$LOGIN_USER$LOGIN_KEY$PASSWORD_FILE$IMAGE" ] \
+    || usage "--hostname, --login-user, --login-key, --password-file and --image go with --provision"
 for t in ssh ssh-keygen openssl curl od dd sed awk fold; do
     command -v "$t" > /dev/null || die 2 "needs $t"
 done
@@ -557,31 +572,43 @@ cat "$W/verdict.txt"
 # the SAME connection, after the request if there is one. printf is part of
 # bash, so it is in no process list.
 read_pass() {  # read_pass <prompt>: sets pass
-    IFS= read -r -s -p "$1" pass < /dev/tty || die 2 "no terminal to ask for the passphrase on"
+    IFS= read -r -s -p "$1" pass < /dev/tty || die 2 "no terminal to ask on (--key-file, --password-file)"
     echo; pass="${pass%$'\r'}"
-    [ -n "$pass" ] || die 2 "no passphrase entered"
+    [ -n "$pass" ] || die 2 "nothing entered"
+}
+choose() {  # choose <prompt>: sets pass, typed twice
+    local first
+    while :; do
+        read_pass "$1"; first="$pass"
+        read_pass "The same again: "
+        [ "$first" != "$pass" ] || return 0
+        echo "They differ. Try again."
+    done
 }
 if [ "$COMMAND" = unlock ]; then
     echo "every check passed; sending the disk passphrase"
     [ -n "$KEY_FILE" ] || read_pass "Disk passphrase: "
 else
-    echo "every check passed; your VM will make its encrypted disk, which takes a minute or two"
-    while [ -z "$KEY_FILE" ]; do
-        read_pass "Choose a disk passphrase: "; first="$pass"
-        read_pass "The same again: "
-        [ "$first" != "$pass" ] || break
-        echo "They differ. Try again."
+    echo "every check passed; this is what will be sent to your VM, on this connection:"
+    sed -n 's/^./  &/p' "$W/request"
+    echo "  then your account's password, which sudo will ask for, and your disk passphrase,"
+    echo "  which you type each time the VM starts. Nothing is sent until you have typed both."
+    while [ -z "$password" ]; do
+        choose "Choose a password for $LOGIN_USER: "; password="$pass"; pass=""
+        password_ok || { password=""; echo "256 bytes at most, and no tabs or other control characters. Try again."; }
     done
-    first=""
+    [ -n "$KEY_FILE" ] || choose "Choose a disk passphrase: "
+    echo "sending it; making the disk and starting from it takes a minute or two"
 fi
+# secrets: the password's line, if there is one, then the passphrase.
+secrets() {
+    [ "$COMMAND" = unlock ] || printf '%s\n' "$password"
+    if [ -n "$KEY_FILE" ]; then cat "$KEY_FILE"; else printf '%s' "$pass"; fi
+}
 SENT="the disk passphrase may have been sent"
 ok=0
-if [ -n "$KEY_FILE" ]; then
-    cat "$W/request" "$KEY_FILE" | ask "$COMMAND" > "$W/unlocked" || ok=1
-else
-    { cat "$W/request"; printf '%s' "$pass"; } | ask "$COMMAND" > "$W/unlocked" || ok=1
-    pass=""
-fi
+{ cat "$W/request"; secrets; } | ask "$COMMAND" > "$W/unlocked" || ok=1
+pass="" password=""
 [ "$ok" = 0 ] && awk -v first="stage0-$COMMAND 1" \
     'NR == 1 && $0 == first {a = 1} NR == 2 && /^unlocked / {b = 1; print "VM: " $0}
     END {exit !(a && b)}' "$W/unlocked" || die 4 "the VM did not unlock"

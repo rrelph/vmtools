@@ -70,12 +70,15 @@ usage: vmt-unlock [options] <server>
 
   --provision         a new VM, once: make the same checks, then have it make
                       its encrypted disk from the published master image, with
-                      a passphrase you choose, and start it. The VM refuses
+                      a disk passphrase and an account password you choose, and
+                      start it. The VM refuses
                       if its disk is not empty
       --hostname NAME the new VM's name for itself
       --login-user NAME your account on it, which may use sudo
       --login-key FILE the SSH key that logs in to it, public half (default:
                       your identity's)
+      --password-file FILE read that account's password from FILE, one line.
+                      Otherwise you choose it when every check has passed
       --image B:S:H   the master image's fingerprint, as we publish it and as
                       you can rebuild it (or `image` in the config)
 
@@ -229,6 +232,7 @@ fn parse_args(args: Vec<String>, servers: Option<PathBuf>) -> Result<Opts, Fail>
             "--login-user" => new.user = Some(val()?),
             "--login-key" => new.login_key = Some(PathBuf::from(val()?)),
             "--image" => new.image = Some(val()?),
+            "--password-file" => new.password_file = Some(PathBuf::from(val()?)),
             "--offline" => offline = true,
             "--save" => save = Some(PathBuf::from(val()?)),
             #[cfg(feature = "fault-injection")]
@@ -243,7 +247,9 @@ fn parse_args(args: Vec<String>, servers: Option<PathBuf>) -> Result<Opts, Fail>
     }
     let dest = dest.ok_or_else(|| u("no server or destination given"))?;
     if !provisioning && new.any() {
-        return Err(u("--hostname, --login-user, --login-key and --image go with --provision"));
+        return Err(u(
+            "--hostname, --login-user, --login-key, --password-file and --image go with --provision",
+        ));
     }
 
     // <server>: a config of the owner's, which options given here override.
@@ -499,7 +505,7 @@ fn run(o: Opts) -> Result<(), Fail> {
     };
     let chain = AmdChain::milan().map_err(|e| Fail::Transport(format!("pinned AMD certificates: {e}")))?;
     if o.step {
-        println!("{}", explain::INTRO);
+        println!("{}", if o.provision.is_some() { explain::INTRO_NEW } else { explain::INTRO });
     }
 
     let t = &o.target;
@@ -599,14 +605,20 @@ fn run(o: Opts) -> Result<(), Fail> {
             ("unlock", early_key.take().map_or_else(|| read_key(&o.key), Ok)?)
         }
         Some(r) => {
-            ui.stage("making your VM's disk", explain::PASSED_NEW);
+            let about: String = r.lines().map(|l| format!("\n  {l}")).collect();
+            ui.stage("making your VM's disk", &explain::PASSED_NEW.replace("{request}", &about));
             ui.say("every check passed; your VM will make its encrypted disk");
+            let mut password = match &r.password {
+                Some(p) => p.clone(),
+                None => ui::new_password(r.user()).map_err(Fail::Usage)?,
+            };
             let mut key = match (early_key.take(), &o.key) {
                 (Some(k), _) => k,
                 (None, KeySource::Prompt) => ui::new_passphrase().map_err(Fail::Usage)?,
                 (None, src) => read_key(src)?,
             };
-            let request = r.with_passphrase(&key);
+            let request = r.with_secrets(&password, &key);
+            password.fill(0);
             key.fill(0);
             ui.say("making the disk and starting from it; this takes a minute or two");
             ("provision", request)
@@ -632,7 +644,7 @@ fn run(o: Opts) -> Result<(), Fail> {
         ui.say("for ~/.ssh/known_hosts, so that your first login checks it:");
         println!("{} {line}", t.host);
     }
-    ui.note(explain::DONE);
+    ui.note(if o.provision.is_some() { explain::DONE_NEW } else { explain::DONE });
     Ok(())
 }
 

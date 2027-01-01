@@ -578,9 +578,9 @@ not unlock", with stage 0's error text, exit 4.
 
 A new VM's disk is made inside the VM, once, when its owner asks. The host
 supplies an empty disk and the published master image (`master/`), and never
-knows the encryption key or the passphrase: the key is made in the VM's
-encrypted memory, and the passphrase, chosen by the owner, comes over the
-same attested connection as in an unlock, after the same checks.
+knows the encryption key, the passphrase or the account's password: the key
+is made in the VM's encrypted memory, and the other two, chosen by the
+owner, come over the same attested connection as in an unlock, after the same checks.
 
 ```
 ssh … root@<host> provision       (standard input: the request below)
@@ -593,13 +593,17 @@ hostname my-vm
 user ana
 login-key ssh-ed25519 AAAA…
 
-<the passphrase's bytes, to end of file>
+<the account's password>
+<the disk passphrase's bytes, to end of file>
 ```
 
 Each line exactly once, in this order. `image` is the master image's
 fingerprint: how many 4096-byte blocks it has, and the salt and root hash of
 its dm-verity tree. It comes from the owner, who has it from where it is
-published or from building the image again. Anything malformed is refused, by
+published or from building the image again. The password is 1 to 256 bytes
+with no control characters, so that it is one line; the passphrase is
+anything. The owner chooses both, and both programs ask for them only after
+every check has passed and after showing the rest of the request. Anything malformed is refused, by
 the tool before it connects and again by stage 0.
 
 **The agent**, under the same lock as `unlock`:
@@ -625,7 +629,10 @@ the tool before it connects and again by stage 0.
 7. Checks the file system, gives it an ID of its own, and grows it to the
    disk. Mounts it, and writes what makes it this VM: hostname, machine ID,
    the crypttab line, an Ed25519 login host key, and the owner's account (in
-   the group `sudo`, no password set) with their login key.
+   the group `sudo`) with their login key. The new system's own `chpasswd`
+   hashes the password (yescrypt), inside the VM, and only the hash is
+   stored, on the encrypted volume. `sudo` asks for the password; SSH takes
+   only the key.
 8. Loads the new system's kernel and replies as `unlock` does, with one line
    more, the key its SSH server will have:
 
@@ -840,11 +847,12 @@ docs/unlock-by-hand.sh --provision --hostname <name> --login-user <name> <config
 
 It needs the two AMD certificates beside it in `attest/snp/pins/`, so run it
 from a copy of the whole repository. It makes the same ten checks under the
-same numbers, takes `--min-abi`, `--no-smt`, `--chip-id`, `--key-file` and
-`--save` as vmt-unlock does, keeps the evidence of a failed check, and ends
+same numbers, takes `--min-abi`, `--no-smt`, `--chip-id`, `--key-file`,
+`--password-file` and `--save` as vmt-unlock does, keeps the evidence of a failed check, and ends
 with the same exit status. `--verify` checks evidence either program kept.
 
-What vmt-unlock has and the script does not: `--step`, a cache of AMD's
+What vmt-unlock has and the script does not: `--step` (though before a
+`provision` the script too shows what it is about to send), a cache of AMD's
 certificates (`UNLOCK_BY_HAND_VCEK` gives the script one from a file), a
 proxy for fetching them, a warning when your own certificate is about to end
 or is the wrong one (the script connects and the VM refuses it: status 3
@@ -876,8 +884,10 @@ with (bash 3.2, LibreSSL 3.3.6), `--verify` agreed with vmt-unlock on every
 saved case (`test/by-hand-cases.sh`).
 
 The same day, with a solo server's certificate signed through the agent:
-the script and vmt-unlock each made a new VM's disk, which took 16 to 19
-seconds, and the VM started; a wrong root hash, salt or number of blocks, and
+the script and vmt-unlock (`--step` included) each made a new VM's disk, the
+password and passphrase typed at their prompts, which took 16 to 19 seconds;
+the VM started, `sudo` took the password, and the VM restarted and unlocked
+on another kernel it had installed; a wrong root hash, salt or number of blocks, and
 an image with one byte changed, were refused; so was a second `provision`.
 
 Not tried: a whole unlock or `provision` from a Mac, and, with a real VM,

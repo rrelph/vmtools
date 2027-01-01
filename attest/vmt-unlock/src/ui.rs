@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use snp::verify::{Check, Outcome};
 
 use crate::explain;
+use crate::provision::valid_password;
 
 pub struct Ui {
     pub step: bool,
@@ -139,14 +140,17 @@ extern "C" fn restore_and_exit(sig: libc::c_int) {
     }
 }
 
-/// Ask for the disk passphrase on the terminal, without echoing it. The
-/// terminal is put back as it was however the prompt ends, Ctrl-C included.
+/// Ask for a secret on the terminal, without echoing it. The terminal is put back as it was however the prompt ends, Ctrl-C included.
 pub fn read_passphrase(prompt: &str) -> Result<Vec<u8>, String> {
+    read_secret(prompt, "the passphrase", "--key-file")
+}
+
+fn read_secret(prompt: &str, what: &str, option: &str) -> Result<Vec<u8>, String> {
     let tty = OpenOptions::new()
         .read(true)
         .write(true)
         .open("/dev/tty")
-        .map_err(|e| format!("no terminal to ask for the passphrase on ({e}); see --key-file"))?;
+        .map_err(|e| format!("no terminal to ask for {what} on ({e}); see {option}"))?;
     use std::os::fd::AsRawFd;
     let fd = tty.as_raw_fd();
     // SAFETY: plain termios calls on a descriptor we own.
@@ -178,7 +182,7 @@ pub fn read_passphrase(prompt: &str) -> Result<Vec<u8>, String> {
         libc::signal(libc::SIGINT, libc::SIG_DFL);
         libc::signal(libc::SIGTERM, libc::SIG_DFL);
     }
-    r.map_err(|e| format!("reading the passphrase: {e}"))?;
+    r.map_err(|e| format!("reading {what}: {e}"))?;
     // The line ending is the Enter key, not part of the passphrase.
     let pass = line.strip_suffix('\n').unwrap_or(&line);
     let pass = pass.strip_suffix('\r').unwrap_or(pass);
@@ -186,16 +190,32 @@ pub fn read_passphrase(prompt: &str) -> Result<Vec<u8>, String> {
     // SAFETY: zeroes are valid UTF-8.
     unsafe { line.as_bytes_mut().fill(0) };
     if out.is_empty() {
-        return Err("no passphrase entered".into());
+        return Err(format!("{what} was not entered"));
     }
     Ok(out)
 }
 
-/// Ask for a passphrase being chosen: twice, until both are the same.
+/// Ask for the disk passphrase being chosen.
 pub fn new_passphrase() -> Result<Vec<u8>, String> {
+    chosen("Choose a disk passphrase: ", "the passphrase", "--key-file", |_| true)
+}
+
+/// Ask for the new account's password being chosen.
+pub fn new_password(user: &str) -> Result<Vec<u8>, String> {
+    let prompt = format!("Choose a password for {user}: ");
+    chosen(&prompt, "the password", "--password-file", valid_password)
+}
+
+/// Twice, until both are the same and `ok`.
+fn chosen(prompt: &str, what: &str, option: &str, ok: fn(&[u8]) -> bool) -> Result<Vec<u8>, String> {
     loop {
-        let mut a = read_passphrase("Choose a disk passphrase: ")?;
-        let mut b = read_passphrase("The same again: ")?;
+        let mut a = read_secret(prompt, what, option)?;
+        if !ok(&a) {
+            a.fill(0);
+            eprintln!("256 bytes at most, and no tabs or other control characters. Try again.");
+            continue;
+        }
+        let mut b = read_secret("The same again: ", what, option)?;
         let same = a == b;
         b.fill(0);
         if same {

@@ -5,8 +5,9 @@
 //! attested channel, and every block of the image is checked against that
 //! fingerprint before it is used.
 //!
-//! The request, on stdin: lines of text, an empty line, then the disk
-//! passphrase, every byte to the end of input.
+//! The request, on stdin: lines of text, an empty line, the account's
+//! password on a line of its own, then the disk passphrase, every byte to the
+//! end of input.
 //!
 //!   stage0-provision 1
 //!   image <blocks>:<salt>:<root hash>
@@ -47,6 +48,7 @@ const BLOCK: u64 = 4096;
 /// and its keyslots.
 const BLANK: u64 = 16 * 1024 * 1024;
 const MAX_HEAD: usize = 4096;
+const MAX_PASSWORD: usize = 256;
 /// Room for the file system to hold anything besides the image.
 const MIN_SPARE: u64 = 1 << 30;
 
@@ -93,6 +95,11 @@ fn valid_user(s: &str) -> bool {
         && s.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
 }
 
+/// What can be typed on one line, and chpasswd reads back as one.
+fn valid_password(s: &[u8]) -> bool {
+    (1..=MAX_PASSWORD).contains(&s.len()) && !s.iter().any(u8::is_ascii_control)
+}
+
 /// Each line exactly once, in this order, and nothing else.
 fn parse_head(head: &str) -> Result<Request> {
     let lines: Vec<&str> = head.lines().collect();
@@ -122,24 +129,43 @@ fn parse_head(head: &str) -> Result<Request> {
     Ok(Request { image, hostname, user, login_key })
 }
 
-/// The request and the passphrase, from stdin.
-fn read_request(input: impl Read) -> Result<(Request, Vec<u8>)> {
-    let mut all = Vec::with_capacity(MAX_HEAD + MAX_KEY + 1);
+/// What the request ends with. Wiped when dropped.
+struct Secrets {
+    password: Vec<u8>,
+    key: Vec<u8>,
+}
+
+impl Drop for Secrets {
+    fn drop(&mut self) {
+        wipe(&mut self.password);
+        wipe(&mut self.key);
+    }
+}
+
+/// The request and its secrets, from stdin.
+fn read_request(input: impl Read) -> Result<(Request, Secrets)> {
+    const MAX: usize = MAX_HEAD + MAX_PASSWORD + MAX_KEY;
+    let mut all = Vec::with_capacity(MAX + 1);
     let n = input
-        .take((MAX_HEAD + MAX_KEY + 1) as u64)
+        .take((MAX + 1) as u64)
         .read_to_end(&mut all)
         .map_err(|e| format!("reading the request: {e}"))?;
     let parsed = (|| {
         let end = all.windows(2).position(|w| w == b"\n\n").ok_or("the request has no empty line")?;
         let head = std::str::from_utf8(&all[..end]).map_err(|_| "the request is not text")?;
-        let key = &all[end + 2..];
-        if end > MAX_HEAD || key.len() > MAX_KEY || n > MAX_HEAD + MAX_KEY {
+        let rest = &all[end + 2..];
+        let eol = rest.iter().position(|&b| b == b'\n').ok_or("the request has no password line")?;
+        let (password, key) = (&rest[..eol], &rest[eol + 1..]);
+        if end > MAX_HEAD || key.len() > MAX_KEY || n > MAX {
             return Err("the request is too long".to_string());
+        }
+        if !valid_password(password) {
+            return Err(format!("password: 1 to {MAX_PASSWORD} bytes, and no control characters"));
         }
         if key.is_empty() {
             return Err("the request has no disk passphrase".to_string());
         }
-        Ok((parse_head(head)?, key.to_vec()))
+        Ok((parse_head(head)?, Secrets { password: password.to_vec(), key: key.to_vec() }))
     })();
     wipe(&mut all);
     parsed
@@ -189,8 +215,11 @@ fn must_be_blank(dev: &Path) -> Result<()> {
 
 /// Runs a program with `input` on its stdin.
 fn run_with_input(prog: &str, args: &[&str], input: &[u8]) -> Result<()> {
-    let mut child = Command::new(prog)
-        .args(args)
+    feed(prog, Command::new(prog).args(args), input)
+}
+
+fn feed(prog: &str, c: &mut Command, input: &[u8]) -> Result<()> {
+    let mut child = c
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -265,28 +294,20 @@ fn put(path: &Path, mode: u32, text: &str) -> Result<()> {
 }
 
 /// Runs one of the new system's own programs, with that system as its root.
-fn run_inside(root: &Path, args: &[&str]) -> Result<()> {
+fn run_inside(root: &Path, args: &[&str], input: &[u8]) -> Result<()> {
     let prog = args[0];
     let dir = root.to_path_buf();
     let mut c = Command::new(prog);
-    c.args(&args[1..])
-        .env_clear()
-        .env("PATH", "/usr/sbin:/usr/bin")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null());
+    c.args(&args[1..]).env_clear().env("PATH", "/usr/sbin:/usr/bin");
     // SAFETY: between fork and exec, two system calls. `chroot` allocates
     // only for a path too long for its stack buffer, which this is not, and
     // this process has one thread.
     unsafe { c.pre_exec(move || chroot(&dir).and_then(|()| std::env::set_current_dir("/"))) };
-    let out = c.output().map_err(|e| format!("{prog}: {e}"))?;
-    if !out.status.success() {
-        return Err(format!("{prog}: {} ({})", String::from_utf8_lossy(&out.stderr).trim(), out.status));
-    }
-    Ok(())
+    feed(prog, &mut c, input)
 }
 
 /// What makes the copy this one VM. Returns its login host key.
-fn personalize(root: &Path, r: &Request, luks_uuid: &str) -> Result<String> {
+fn personalize(root: &Path, r: &Request, password: &[u8], luks_uuid: &str) -> Result<String> {
     put(&root.join("etc/hostname"), 0o644, &format!("{}\n", r.hostname))?;
     put(
         &root.join("etc/hosts"),
@@ -305,10 +326,19 @@ fn personalize(root: &Path, r: &Request, luks_uuid: &str) -> Result<String> {
         fs::read_to_string(key.with_extension("pub")).map_err(|e| format!("the login host key: {e}"))?;
     ed25519_blob_from_line(&host_key).ok_or("ssh-keygen made no Ed25519 host key")?;
 
-    // The account, with the image's own useradd. No password is set, so none
-    // logs in anywhere; the owner's key does.
-    let inside = |args: &[&str]| run_inside(root, args);
+    // The account, with the image's own useradd. Its password is what sudo
+    // asks for; SSH takes only the owner's key. chpasswd hashes it, here in
+    // the VM, and the hash is all that is stored, on the encrypted disk.
+    let inside = |args: &[&str]| run_inside(root, args, b"");
     inside(&["/usr/sbin/useradd", "-m", "-U", "-s", "/bin/bash", "-G", "adm,sudo", &r.user])?;
+    let mut line = Vec::with_capacity(r.user.len() + password.len() + 2);
+    line.extend_from_slice(r.user.as_bytes());
+    line.push(b':');
+    line.extend_from_slice(password);
+    line.push(b'\n');
+    let set = run_inside(root, &["/usr/sbin/chpasswd", "-c", "YESCRYPT"], &line);
+    wipe(&mut line);
+    set?;
     let home = format!("/home/{}", r.user);
     inside(&["/usr/bin/install", "-d", "-m", "700", "-o", &r.user, "-g", &r.user, &format!("{home}/.ssh")])?;
     let keys = format!("{home}/.ssh/authorized_keys");
@@ -347,17 +377,12 @@ impl Drop for Undo {
 /// start that follows needs, and the new system's login host key. The volume
 /// is closed again.
 pub fn provision() -> Result<(PathBuf, Vec<u8>, String)> {
-    let (r, mut key) = read_request(io::stdin())?;
-    match make_disk(&r, &key) {
-        Ok((dev, host_key)) => Ok((dev, key, host_key)),
-        Err(e) => {
-            wipe(&mut key);
-            Err(e)
-        }
-    }
+    let (r, mut s) = read_request(io::stdin())?;
+    let (dev, host_key) = make_disk(&r, &s)?;
+    Ok((dev, std::mem::take(&mut s.key), host_key))
 }
 
-fn make_disk(r: &Request, key: &[u8]) -> Result<(PathBuf, String)> {
+fn make_disk(r: &Request, s: &Secrets) -> Result<(PathBuf, String)> {
     let disks = find_disks()?;
     must_be_blank(&disks.target)?;
     let (target, bytes) = (path_str(&disks.target)?, r.image.blocks * BLOCK);
@@ -390,9 +415,9 @@ fn make_disk(r: &Request, key: &[u8]) -> Result<(PathBuf, String)> {
     run_with_input(
         CRYPTSETUP,
         &["luksFormat", "--batch-mode", "--type", "luks2", "--sector-size", "4096", "--key-file=-", target],
-        key,
+        &s.key,
     )?;
-    open_luks(&disks.target, key)?;
+    open_luks(&disks.target, &s.key)?;
     let volume = format!("/dev/mapper/{MAPPER_NAME}");
     kmsg("provision: copying the master image");
     copy_image(Path::new(&volume), bytes)?;
@@ -410,7 +435,7 @@ fn make_disk(r: &Request, key: &[u8]) -> Result<(PathBuf, String)> {
         let _ = fs::remove_dir(GUEST_ROOT);
     })?;
     let mounted = Mounted(GUEST_ROOT);
-    let host_key = personalize(Path::new(GUEST_ROOT), r, &uuid)?;
+    let host_key = personalize(Path::new(GUEST_ROOT), r, &s.password, &uuid)?;
     drop(mounted);
     run(CRYPTSETUP, &["close", MAPPER_NAME])?;
     undo.kept = true;
@@ -434,9 +459,10 @@ mod tests {
     #[test]
     fn a_request_is_read_whole() {
         let mut text = head().into_bytes();
-        text.extend_from_slice(b"\na pass\n\nphrase\xff\n");
-        let (r, key) = read_request(&text[..]).unwrap();
-        assert_eq!(key, b"a pass\n\nphrase\xff\n");
+        text.extend_from_slice(b"\npass: w\xc3\xb6rd \na pass\n\nphrase\xff\n");
+        let (r, s) = read_request(&text[..]).unwrap();
+        assert_eq!(s.password, b"pass: w\xc3\xb6rd ");
+        assert_eq!(s.key, b"a pass\n\nphrase\xff\n");
         assert_eq!(r.image, Image { blocks: 10, salt: HASH.into(), root_hash: HASH.into() });
         assert_eq!((r.hostname.as_str(), r.user.as_str(), r.login_key.as_str()), ("my-vm", "ana", KEY));
     }
@@ -445,10 +471,11 @@ mod tests {
     #[test]
     fn the_agreed_request_is_read() {
         let mut text = include_bytes!("../../../test/fixtures/unlock/provision-request").to_vec();
-        text.extend_from_slice(b"a passphrase");
-        let (r, key) = read_request(&text[..]).unwrap();
+        text.extend_from_slice(b"a password\na passphrase");
+        let (r, s) = read_request(&text[..]).unwrap();
         assert_eq!((r.image.blocks, r.hostname.as_str(), r.user.as_str()), (786432, "my-vm", "ana"));
-        assert_eq!((r.login_key.as_str(), &key[..]), (KEY, &b"a passphrase"[..]));
+        assert_eq!(r.login_key, KEY);
+        assert_eq!((&s.password[..], &s.key[..]), (&b"a password"[..], &b"a passphrase"[..]));
     }
 
     #[test]
@@ -478,8 +505,22 @@ mod tests {
             assert!(parse_head(&bad).is_err(), "{bad}");
         }
         assert!(read_request(good.as_bytes()).is_err(), "no empty line");
-        assert!(read_request(format!("{good}\n").as_bytes()).is_err(), "no passphrase");
-        let long = [good.as_bytes(), b"\n", &vec![b'x'; MAX_KEY + 1]].concat();
-        assert!(read_request(&long[..]).is_err(), "a passphrase too long");
+        let ends = |rest: &[u8]| read_request(&[good.as_bytes(), b"\n", rest].concat()[..]).is_ok();
+        let x = |n: usize| vec![b'x'; n];
+        assert!(ends(b"p\nx"));
+        assert!(ends(&[&x(MAX_PASSWORD)[..], b"\n", &x(MAX_KEY)].concat()));
+        for (bad, why) in [
+            (&b""[..], "no password"),
+            (b"p", "no password line"),
+            (b"p\n", "no passphrase"),
+            (b"\nx", "an empty password"),
+            (b"p\tq\nx", "a tab in the password"),
+            (b"p\r\nx", "a carriage return in the password"),
+            (b"p\0\nx", "a zero byte in the password"),
+            (&[&x(MAX_PASSWORD + 1)[..], b"\nx"].concat(), "a password too long"),
+            (&[b"p\n", &x(MAX_KEY + 1)[..]].concat(), "a passphrase too long"),
+        ] {
+            assert!(!ends(bad), "{why}");
+        }
     }
 }
