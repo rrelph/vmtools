@@ -4,6 +4,7 @@
 #   usage: sudo build.sh --out <dir>
 #                        [--vcpus 4[,8,...]] [--kernel <version>]
 #                        [--snapshot <YYYYMMDDTHHMMSSZ>] [--allow-changes]
+#                        [--layout installed|provisioned]   (image.sh says)
 #
 # Makes a throwaway Ubuntu 26.04 root from Ubuntu's archive as it was at one
 # moment (snapshot.ubuntu.com; --snapshot, default now), puts this checkout's
@@ -46,13 +47,13 @@ umask 022
 export LC_ALL=C
 
 KVER=7.0.0-34-generic
-OUT="" VCPUS=4 SNAPSHOT="" CHANGES=0
+OUT="" VCPUS=4 SNAPSHOT="" CHANGES=0 LAYOUT=installed
 while [ $# -gt 0 ]; do
     # Every option but --allow-changes takes a value. A pasted command that
     # wrapped between an option and its value leaves the option last, or
     # followed by another option: say so, not "unbound variable".
     case "$1" in
-        --out|--vcpus|--kernel|--snapshot)
+        --out|--vcpus|--kernel|--snapshot|--layout)
             [ $# -ge 2 ] && [ -n "$2" ] && [ "${2#--}" = "$2" ] \
                 || die "$1 needs a value (if you pasted this command, check it was not split across lines)" ;;
     esac
@@ -62,6 +63,7 @@ while [ $# -gt 0 ]; do
         --vcpus)         VCPUS="$2"; shift 2 ;;
         --kernel)        KVER="$2"; shift 2 ;;
         --snapshot)      SNAPSHOT="$2"; shift 2 ;;
+        --layout)        LAYOUT="$2"; shift 2 ;;
         --allow-changes) CHANGES=1; shift ;;
         *) die "unknown argument: $1" ;;
     esac
@@ -69,6 +71,7 @@ done
 [ "$(id -u)" = 0 ] || die "run with sudo: it makes and enters the build root (the image itself is built inside as an unprivileged user)"
 [ -n "$OUT" ] || die "--out is required"
 [[ "$VCPUS" =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || die "--vcpus: a comma-separated list of counts"
+[[ "$LAYOUT" =~ ^(installed|provisioned)$ ]] || die "--layout: installed or provisioned"
 [[ "$KVER" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-generic$ ]] || die "--kernel: a release such as 7.0.0-34-generic"
 : "${SNAPSHOT:=$(date -u +%Y%m%dT%H%M%SZ)}"
 [[ "$SNAPSHOT" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || die "--snapshot: a UTC time such as 20261002T120000Z"
@@ -128,7 +131,7 @@ trap cleanup EXIT
 # host's Ubuntu keyring; the root carries its own from then on.
 U="https://snapshot.ubuntu.com/ubuntu/$SNAPSHOT"
 PKGS="initramfs-tools-core,3cpio,busybox-initramfs,klibc-utils,kmod,dhcpcd-base"
-PKGS="$PKGS,openssh-server,cryptsetup-bin,lvm2,util-linux,zstd,linux-modules-$KVER"
+PKGS="$PKGS,openssh-server,cryptsetup-bin,lvm2,e2fsprogs,util-linux,zstd,linux-modules-$KVER"
 PKGS="$PKGS,cargo,rustc,git,ca-certificates,ovmf-amdsev"
 echo "build.sh: making the build root from $U (a few minutes; mmdebstrap's progress follows)" >&2
 # setsid: no controlling terminal at all, so nothing mmdebstrap runs can be
@@ -178,7 +181,7 @@ fi
 echo "build.sh: building the agent, the calculator and the initrd in the root" >&2
 chroot "$ROOT" "${AS_BUILDER[@]}" env -i "${ENVS[@]}" \
     bash "$B/vmtools/stage0/image.sh" --ovmf "$FW" --out "$B/out" \
-         --vcpus "$VCPUS" --kernel "$KVER" >/dev/null \
+         --vcpus "$VCPUS" --kernel "$KVER" --layout "$LAYOUT" >/dev/null \
     || die "image.sh failed in the build root (above)"
 
 for f in vmlinuz initrd.img OVMF.amdsev.fd manifest; do

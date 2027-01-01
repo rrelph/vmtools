@@ -25,7 +25,11 @@ for a in "$@"; do
         ControlMaster=yes) master=1 ;;
         -O) exit 0 ;;
         attest) cat "$here/reply"; exit "$(cat "$here/attest-status")" ;;
-        unlock) cat > "$here/passphrase"; printf 'stage0-unlock 1\nunlocked x\n'; exit 0 ;;
+        unlock|provision)
+            cat > "$here/passphrase"
+            printf 'stage0-%s 1\nunlocked x\n' "$a"
+            [ "$a" = unlock ] || echo "login-host-key $(cut -d' ' -f2- "$here/known_hosts")"
+            exit 0 ;;
     esac
 done
 [ -n "$master" ] || exit 99
@@ -151,9 +155,27 @@ fn the_script_sends_the_passphrase_only_when_all_is_well() {
     let text = |n: &str| String::from_utf8(f(n)).unwrap();
     let report: String = f("report.bin").iter().map(|b| format!("{b:02x}")).collect();
     let passphrase = b"with a newline\nand \xff\x00 bytes\n";
-    for (name, config, want) in [
-        ("good", text("config"), 0),
-        ("bad", text("config").replace("measurement = 46", "measurement = 47"), 1),
+    let login_key = format!("{REPO}test/fixtures/unlock/login-key.pub");
+    let request = text("provision-request");
+    let image = request.lines().nth(1).unwrap().replace("image ", "image = ");
+    let new_vm = [
+        "--provision",
+        "--hostname",
+        "my-vm",
+        "--login-user",
+        "ana",
+        "--login-key",
+        &login_key,
+        "--password-file",
+        "password",
+    ];
+    let before = [request.as_bytes(), b"a $pass' \\n: w\xc3\xb6rd \n"].concat();
+    let bad = text("config").replace("measurement = 46", "measurement = 47");
+    for (name, config, args, before, want) in [
+        ("good", text("config"), &[][..], &b""[..], 0),
+        ("bad", bad.clone(), &[], b"", 1),
+        ("new", format!("{}{image}\n", text("config")), &new_vm, &before, 0),
+        ("new-bad", format!("{bad}{image}\n"), &new_vm, &before, 1),
     ] {
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("by-hand-replay-{name}"));
         let _ = fs::remove_dir_all(&dir);
@@ -173,9 +195,11 @@ fn the_script_sends_the_passphrase_only_when_all_is_well() {
         fs::write(dir.join("unlock-key.pub"), f("unlock-key.pub")).unwrap();
         fs::write(dir.join("config"), config).unwrap();
         fs::write(dir.join("key"), passphrase).unwrap();
+        fs::write(dir.join("password"), before.strip_prefix(request.as_bytes()).unwrap_or(b"")).unwrap();
         let out = Command::new(format!("{REPO}docs/unlock-by-hand.sh"))
             .arg("--key-file")
             .arg(dir.join("key"))
+            .args(args)
             .arg(dir.join("config"))
             .env("UNLOCK_BY_HAND_VCEK", format!("{REPO}test/fixtures/unlock/vcek.der"))
             .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()))
@@ -186,7 +210,113 @@ fn the_script_sends_the_passphrase_only_when_all_is_well() {
             format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         assert_eq!(out.status.code(), Some(want), "{name}\n{said}");
         let sent = fs::read(bin.join("passphrase")).ok();
-        assert_eq!(sent.as_deref(), (want == 0).then_some(&passphrase[..]), "{name}\n{said}");
+        let whole = [before, passphrase].concat();
+        assert_eq!(sent.as_deref(), (want == 0).then_some(&whole[..]), "{name}\n{said}");
         let _ = fs::remove_dir_all(&dir);
     }
+}
+
+/// What --provision is given is refused by both, or by neither, before
+/// anything connects: with no server there, what is accepted ends in 3.
+#[test]
+fn both_refuse_the_same_new_vms() {
+    let hash = "94623b09d53e6baa6afb10e72a4354e4a3a5175a3e9b0e668f33c6a565e3eee1";
+    let image = format!("786432:{hash}:{hash}");
+    let long = "a".repeat(64);
+    let good = ["my-vm", "ana", &image, "login-key.pub"];
+    // Which of the four is replaced, with what, and the exit status.
+    let cases: Vec<(usize, &str, i32)> = vec![
+        (0, "my-vm", 3),
+        (0, "9", 3),
+        (0, &long[..63], 3),
+        (0, &long, 2),
+        (0, "-vm", 2),
+        (0, "vm-", 2),
+        (0, "My-vm", 2),
+        (0, "my.vm", 2),
+        (0, "my vm", 2),
+        (0, "my-vm\nuser eve", 2),
+        (1, "_ana-1", 3),
+        (1, &long[..32], 3),
+        (1, &long[..33], 2),
+        (1, "1ana", 2),
+        (1, "-ana", 2),
+        (1, "an:a", 2),
+        (1, "\u{e9}ve", 2),
+        (2, &image[1..], 3),
+        (2, &image[7..], 2),
+        (2, &image[..image.len() - 1], 2),
+        (2, "0:0:0", 2),
+        (3, "nothing.pub", 2),
+        (3, "config", 2),
+    ];
+    let all_zero = format!("000:{hash}:{hash}");
+    let signed = format!("+1:{hash}:{hash}");
+    let more = format!("{image}:");
+    let eleven = format!("12345678901:{hash}:{hash}");
+    let images = [&all_zero, &signed, &more, &eleven].map(|i| (2, i.as_str(), 2));
+
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("by-hand-new");
+    let _ = fs::remove_dir_all(&dir);
+    let server = dir.join("vmt-unlock/vm");
+    fs::create_dir_all(&server).unwrap();
+    fs::create_dir_all(dir.join("bin")).unwrap();
+    fs::write(dir.join("bin/ssh"), "#!/bin/sh\nexit 255\n").unwrap();
+    fs::set_permissions(dir.join("bin/ssh"), fs::Permissions::from_mode(0o755)).unwrap();
+    for f in ["config", "unlock-key.pub", "login-key.pub"] {
+        fs::copy(format!("{REPO}test/fixtures/unlock/{f}"), server.join(f)).unwrap();
+    }
+    let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap());
+    let ends = |args: &[&str], want: i32| {
+        let mut tool = Command::new(env!("CARGO_BIN_EXE_vmt-unlock"));
+        let mut script = Command::new(format!("{REPO}docs/unlock-by-hand.sh"));
+        for (who, c, server_arg) in [("vmt-unlock", &mut tool, "vm"), ("script", &mut script, "config")] {
+            let out = c
+                .args(args)
+                .arg(server_arg)
+                .env("XDG_CONFIG_HOME", &dir)
+                .env("PATH", &path)
+                .current_dir(&server)
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(want), "{who} {args:?}\n{said}");
+        }
+    };
+    for (i, value, want) in cases.into_iter().chain(images) {
+        let mut v = good;
+        v[i] = value;
+        ends(
+            &["--provision", "--hostname", v[0], "--login-user", v[1], "--image", v[2], "--login-key", v[3]],
+            want,
+        );
+    }
+    let [hostname, user, image_, key] = good;
+    let all = ["--provision", "--hostname", hostname, "--login-user", user, "--image", image_];
+    let all = [&all[..], &["--login-key", key, "--password-file", "password"]].concat();
+    for (password, want) in [
+        (&b"a $pass' \\n: w\xc3\xb6rd \xff \n"[..], 3),
+        (b"no newline", 3),
+        (b"crlf\r\n", 3),
+        (&[b'x'; 256], 3),
+        (&[b'x'; 257], 2),
+        (b"", 2),
+        (b"\n", 2),
+        (b"two\nlines\n", 2),
+        (b"two newlines\n\n", 2),
+        (b"a\ttab\n", 2),
+        (b"a \x7f delete\n", 2),
+        (b"a \0 zero\n", 2),
+    ] {
+        fs::write(server.join("password"), password).unwrap();
+        ends(&all, want);
+    }
+    fs::remove_file(server.join("password")).unwrap();
+    ends(&all, 2);
+    ends(&["--hostname", "my-vm"], 2); // without --provision
+    ends(&["--password-file", "config"], 2);
+    ends(&["--provision", "--login-user", "ana", "--image", &image, "--login-key", "login-key.pub"], 2);
+    ends(&["--provision", "--hostname", "my-vm", "--login-user", "ana", "--login-key", "login-key.pub"], 2);
+    ends(&["--provision", "--hostname", "my-vm", "--login-user", "ana", "--image", &image], 2);
+    let _ = fs::remove_dir_all(&dir);
 }

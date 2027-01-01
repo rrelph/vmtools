@@ -21,6 +21,8 @@
 //!   min-tcb = 4:0:28:222       the oldest AMD firmware accepted (required)
 //!   measurement = <96 hex>     an accepted launch measurement; one line each,
 //!                              at least one; a rollover adds a line
+//!   image = <blocks>:<salt>:<root hash>   the master image's fingerprint;
+//!                              only --provision uses it
 //!
 //! Paths may start with `~/` (your home folder); other relative paths are
 //! relative to the server's folder. The folder is the server's: its config,
@@ -43,6 +45,7 @@ pub struct Server {
     pub certificate: Option<PathBuf>,
     pub min_tcb: Option<String>,
     pub measurements: Vec<String>,
+    pub image: Option<String>,
 }
 
 /// The folder all servers' folders live in.
@@ -99,6 +102,7 @@ fn parse(name: &str, file: &Path, text: &str) -> Result<Server, String> {
         certificate: None,
         min_tcb: None,
         measurements: vec![],
+        image: None,
     };
     let mut seen: Vec<String> = vec![];
     for (i, raw) in text.lines().enumerate() {
@@ -127,6 +131,7 @@ fn parse(name: &str, file: &Path, text: &str) -> Result<Server, String> {
             "unlock-key" => s.unlock_key = Some(expand(v, dir)),
             "certificate" => s.certificate = Some(expand(v, dir)),
             "min-tcb" => s.min_tcb = Some(v.to_string()),
+            "image" => s.image = Some(v.to_string()),
             "measurement" => s.measurements.push(v.to_string()),
             other => return Err(at(&format!("unknown key {other:?}"))),
         }

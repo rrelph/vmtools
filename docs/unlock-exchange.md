@@ -152,7 +152,10 @@ The host prepares the VM's definition with `stage0/install.sh --build <dir>
   so the launch **measurement** (the report's `MEASUREMENT`) covers firmware,
   kernel, initrd and command line.
   The command line is `root=/dev/mapper/ubuntu--vg-ubuntu--lv ro panic=-1
-  console=tty0 console=ttyS0,115200` (`stage0/cmdline`); `panic=-1` turns
+  console=tty0 console=ttyS0,115200` (`stage0/cmdline`), or for VMs made by
+  `provision`, whose encrypted volume holds the root file system itself,
+  `root=/dev/mapper/vmroot` and the same after it
+  (`stage0/cmdline-provisioned`; `build.sh --layout`); `panic=-1` turns
   every stage 0 panic into the end of the VM. The manifest gives one
   measurement per vCPU count; `install.sh` prints the one for the domain's.
 - **SEV features `0x21`: SNPActive and DebugSwap.** They are in every vCPU's
@@ -525,7 +528,7 @@ report has just vouched for.
    written to a file. The agent's buffer is then zeroed (volatile writes, so
    the compiler cannot drop them).
 5. Loads the VM's own kernel to start (design §10.2): `lvm vgchange -a y
-   --sysinit`, waits up to 10 seconds for the command line's `root=` device,
+   --sysinit` (not for a VM made by `provision`, which has no LVM), waits up to 10 seconds for the command line's `root=` device,
    and mounts it read-only. From it:
    - **the volume's crypttab line**: the one line of `/etc/crypttab` whose
      source is `UUID=<the volume's LUKS UUID>` (or its `/dev/disk/by-uuid/`
@@ -570,6 +573,81 @@ waiting for another attempt.
 begins with `stage0-unlock 1`, newline, `unlocked `. It then prints
 `vmt-unlock: VM: unlocked <device>` and exits 0. Anything else is "the VM did
 not unlock", with stage 0's error text, exit 4.
+
+## A new VM: `provision`, instead of `unlock`
+
+A new VM's disk is made inside the VM, once, when its owner asks. The host
+supplies an empty disk and the published master image (`master/`), and never
+knows the encryption key, the passphrase or the account's password: the key
+is made in the VM's encrypted memory, and the other two, chosen by the
+owner, come over the same attested connection as in an unlock, after the same checks.
+
+```
+ssh … root@<host> provision       (standard input: the request below)
+```
+
+```
+stage0-provision 1
+image 786432:<salt, 64 hex digits>:<root hash, 64 hex digits>
+hostname my-vm
+user ana
+login-key ssh-ed25519 AAAA…
+
+<the account's password>
+<the disk passphrase's bytes, to end of file>
+```
+
+Each line exactly once, in this order. `image` is the master image's
+fingerprint: how many 4096-byte blocks it has, and the salt and root hash of
+its dm-verity tree. It comes from the owner, who has it from where it is
+published or from building the image again. The password is 1 to 256 bytes
+with no control characters, so that it is one line; the passphrase is
+anything. The owner chooses both, and both programs ask for them only after
+every check has passed and after showing the rest of the request. Anything malformed is refused, by
+the tool before it connects and again by stage 0.
+
+**The agent**, under the same lock as `unlock`:
+
+1. Refuses unless this stage 0 was built for such VMs: its measured command
+   line says `root=/dev/mapper/vmroot`.
+2. Finds the disks: the one whose serial number is `vmtrust-master` is the
+   image, and there must be exactly one other. A serial number proves
+   nothing and need not: the fingerprint decides.
+3. **Refuses unless the disk's first 16 MiB are zeros**, so that no request
+   can destroy a volume. The tool never sends `provision` unless told to, and
+   never in place of an `unlock`.
+4. Opens the image through dm-verity (`veritysetup open --no-superblock`)
+   with the owner's numbers and nothing read from the image, and reads its
+   first block. A wrong fingerprint ends here, with nothing written.
+5. `cryptsetup luksFormat`: LUKS2 on the whole disk, its default cipher and,
+   because a person chose the passphrase, its default key derivation
+   (argon2id). Opens it.
+6. Copies the image to the encrypted volume. Every block read is checked
+   against the fingerprint: one altered byte is a read error, and the
+   request fails. No file system is looked at until it is on the encrypted
+   volume, where the host cannot change it.
+7. Checks the file system, gives it an ID of its own, and grows it to the
+   disk. Mounts it, and writes what makes it this VM: hostname, machine ID,
+   the crypttab line, an Ed25519 login host key, and the owner's account (in
+   the group `sudo`) with their login key. The new system's own `chpasswd`
+   hashes the password (yescrypt), inside the VM, and only the hash is
+   stored, on the encrypted volume. `sudo` asks for the password; SSH takes
+   only the key.
+8. Loads the new system's kernel and replies as `unlock` does, with one line
+   more, the key its SSH server will have:
+
+   ```
+   stage0-provision 1
+   unlocked /dev/vda
+   login-host-key ssh-ed25519 AAAA…
+   ```
+
+If anything fails before the end of step 7, the disk's first 16 MiB are
+zeroed again, and the owner can simply try again. The tool prints the login
+host key as a line for `~/.ssh/known_hosts`, so that the first login already
+knows which machine it must reach, without the host's word for it.
+
+From then on the VM is unlocked like any other.
 
 ## After the unlock: the kexec
 
@@ -763,15 +841,18 @@ for it. It is less convenient, and gives the same result:
 ```
 docs/unlock-by-hand.sh <config>                  attest, check, and only then unlock
 docs/unlock-by-hand.sh --verify <dir> <config>   check saved evidence, send nothing
+docs/unlock-by-hand.sh --provision --hostname <name> --login-user <name> <config>
+                                                 a new VM: the same, then make its disk
 ```
 
 It needs the two AMD certificates beside it in `attest/snp/pins/`, so run it
 from a copy of the whole repository. It makes the same ten checks under the
-same numbers, takes `--min-abi`, `--no-smt`, `--chip-id`, `--key-file` and
-`--save` as vmt-unlock does, keeps the evidence of a failed check, and ends
+same numbers, takes `--min-abi`, `--no-smt`, `--chip-id`, `--key-file`,
+`--password-file` and `--save` as vmt-unlock does, keeps the evidence of a failed check, and ends
 with the same exit status. `--verify` checks evidence either program kept.
 
-What vmt-unlock has and the script does not: `--step`, a cache of AMD's
+What vmt-unlock has and the script does not: `--step` (though before a
+`provision` the script too shows what it is about to send), a cache of AMD's
 certificates (`UNLOCK_BY_HAND_VCEK` gives the script one from a file), a
 proxy for fetching them, a warning when your own certificate is about to end
 or is the wrong one (the script connects and the VM refuses it: status 3
@@ -784,7 +865,10 @@ genuine report in `test/fixtures/`, and some 270 altered ones, with each
 policy bit changed, the certificate altered throughout, signatures damaged
 or swapped, and good and bad settings. A second test runs each whole against
 a stand-in for `ssh` that gives both the same bad answers, and fails if
-either sends the passphrase (`attest/vmt-unlock/tests/by_hand.rs`). CI runs
+either sends the passphrase (`attest/vmt-unlock/tests/by_hand.rs`). For
+`provision`, tests hold the tool, the script and stage 0 to one request
+(`test/fixtures/unlock/provision-request`), and the tool and the script to
+refusing the same bad settings. CI runs
 them on every push and every release tag, and a release needs them to pass.
 
 Two parts of check 1 no test can reach, in either program: a VCEK that AMD's
@@ -799,12 +883,20 @@ was sent, and the VM refused it. And on a Mac, with what macOS itself comes
 with (bash 3.2, LibreSSL 3.3.6), `--verify` agreed with vmt-unlock on every
 saved case (`test/by-hand-cases.sh`).
 
-Not tried: a whole unlock from a Mac, and with a real VM a solo server's
-certificate signed through the agent, and `jump`.
+The same day, with a solo server's certificate signed through the agent:
+the script and vmt-unlock (`--step` included) each made a new VM's disk, the
+password and passphrase typed at their prompts, which took 16 to 19 seconds;
+the VM started, `sudo` took the password, and the VM restarted and unlocked
+on another kernel it had installed; a wrong root hash, salt or number of blocks, and
+an image with one byte changed, were refused; so was a second `provision`.
+
+Not tried: a whole unlock or `provision` from a Mac, and, with a real VM,
+`jump`.
 
 ## Versions
 
-Both replies begin with a format version, `stage0-attest 1` and
-`stage0-unlock 1`; the tool accepts exactly `1`. A change to either reply's
+Every reply begins with a format version, `stage0-attest 1`,
+`stage0-unlock 1` or `stage0-provision 1`, and so does the `provision`
+request; the tool accepts exactly `1`. A change to either reply's
 format changes that number, and the stage 0 agent's binary, and so the
 launch measurement of every stage 0 built from it.

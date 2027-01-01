@@ -1,0 +1,6 @@
+stage0-provision 1
+image 786432:94623b09d53e6baa6afb10e72a4354e4a3a5175a3e9b0e668f33c6a565e3eee1:94623b09d53e6baa6afb10e72a4354e4a3a5175a3e9b0e668f33c6a565e3eee1
+hostname my-vm
+user ana
+login-key ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f
+

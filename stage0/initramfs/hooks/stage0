@@ -25,6 +25,12 @@ copy_exec /usr/bin/ssh-keygen
 copy_exec /usr/sbin/cryptsetup
 copy_exec /usr/sbin/dmsetup
 copy_exec /usr/sbin/lvm
+# For `provision`: checking the master image, and fitting its copy to the
+# disk. chroot is busybox's.
+copy_exec /usr/sbin/veritysetup
+copy_exec /usr/sbin/e2fsck
+copy_exec /usr/sbin/resize2fs
+copy_exec /usr/sbin/tune2fs
 # The agent loads the guest's own kernel and starts it itself (kexec_file_load
 # and reboot), so stage 0 needs no kexec-tools. initramfs-tools never mounts a
 # root here, so neither blkid nor a wait-for-root is needed either.

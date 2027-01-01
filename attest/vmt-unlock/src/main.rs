@@ -8,6 +8,7 @@ mod cert;
 mod config;
 mod explain;
 mod kds;
+mod provision;
 mod ssh;
 mod ui;
 
@@ -28,6 +29,7 @@ use ui::Ui;
 
 const USAGE: &str = "\
 usage: vmt-unlock [options] <server>
+       vmt-unlock --provision --hostname NAME --login-user NAME <server>
        vmt-unlock [options] [user@]host
 
   <server> is a folder of yours, ~/.config/vmt-unlock/<server>/, whose
@@ -65,6 +67,21 @@ usage: vmt-unlock [options] <server>
       --save DIR      keep the nonce, report, host key and verdict in DIR.
                       On a failed check they are kept anyway, in
                       ./vmt-unlock-evidence-<time>/ unless --save is given.
+
+  --provision         a new VM, once: make the same checks, then have it make
+                      its encrypted disk from the published master image, with
+                      a disk passphrase and an account password you choose, and
+                      start it. The VM refuses
+                      if its disk is not empty
+      --hostname NAME the new VM's name for itself
+      --login-user NAME your account on it, which may use sudo
+      --login-key FILE the SSH key that logs in to it, public half (default:
+                      your identity's)
+      --password-file FILE read that account's password from FILE, one line.
+                      Otherwise you choose it when every check has passed
+      --image B:S:H   the master image's fingerprint, as we publish it and as
+                      you can rebuild it (or `image` in the config)
+
   -h, --help          this text
   -V, --version       the version
 
@@ -100,6 +117,8 @@ struct Opts {
     chip_ids: Vec<[u8; 64]>,
     kds: kds::Kds,
     save: Option<PathBuf>,
+    /// Make the VM's disk first: what to ask for.
+    provision: Option<provision::Request>,
     /// A warning that the certificate ends soon, shown at every unlock.
     cert_warning: Option<String>,
     #[cfg(feature = "fault-injection")]
@@ -179,6 +198,7 @@ fn parse_args(args: Vec<String>, servers: Option<PathBuf>) -> Result<Opts, Fail>
         _,
     ) = (vec![], None, (0, 0), true, vec![]);
     let (mut cache, mut proxy, mut offline, mut save) = (kds::default_cache(), None, false, None);
+    let (mut provisioning, mut new) = (false, provision::Options::default());
     #[cfg(feature = "fault-injection")]
     let mut inject_stale_nonce = false;
     while let Some(a) = it.next() {
@@ -207,6 +227,12 @@ fn parse_args(args: Vec<String>, servers: Option<PathBuf>) -> Result<Opts, Fail>
             ),
             "--vcek-cache" => cache = PathBuf::from(val()?),
             "--kds-proxy" => proxy = Some(val()?),
+            "--provision" => provisioning = true,
+            "--hostname" => new.hostname = Some(val()?),
+            "--login-user" => new.user = Some(val()?),
+            "--login-key" => new.login_key = Some(PathBuf::from(val()?)),
+            "--image" => new.image = Some(val()?),
+            "--password-file" => new.password_file = Some(PathBuf::from(val()?)),
             "--offline" => offline = true,
             "--save" => save = Some(PathBuf::from(val()?)),
             #[cfg(feature = "fault-injection")]
@@ -220,6 +246,11 @@ fn parse_args(args: Vec<String>, servers: Option<PathBuf>) -> Result<Opts, Fail>
         }
     }
     let dest = dest.ok_or_else(|| u("no server or destination given"))?;
+    if !provisioning && new.any() {
+        return Err(u(
+            "--hostname, --login-user, --login-key, --password-file and --image go with --provision",
+        ));
+    }
 
     // <server>: a config of the owner's, which options given here override.
     // Measurements given here replace the config's rather than adding to them.
@@ -239,6 +270,7 @@ fn parse_args(args: Vec<String>, servers: Option<PathBuf>) -> Result<Opts, Fail>
         unlock_key = unlock_key.or_else(|| s.unlock_key.clone());
         certificate = certificate.or_else(|| s.certificate.clone());
         min_tcb = min_tcb.or_else(|| s.min_tcb.clone());
+        new.image = new.image.or_else(|| s.image.clone());
         if measurements.is_empty() {
             measurements = s.measurements.clone();
         }
@@ -290,6 +322,10 @@ fn parse_args(args: Vec<String>, servers: Option<PathBuf>) -> Result<Opts, Fail>
         Some(c) => check_certificate(c, identity.as_deref(), &unlock_key, &ca_blob, &where_)?,
         None => None,
     };
+    let provision = match provisioning {
+        true => Some(new.request(identity.as_deref()).map_err(Fail::Usage)?),
+        false => None,
+    };
     let key = match key_file.as_deref() {
         Some("-") => KeySource::Stdin,
         Some(f) => KeySource::File(PathBuf::from(f)),
@@ -317,6 +353,7 @@ fn parse_args(args: Vec<String>, servers: Option<PathBuf>) -> Result<Opts, Fail>
         chip_ids,
         kds: kds::Kds { cache, proxy, offline },
         save,
+        provision,
         cert_warning,
         #[cfg(feature = "fault-injection")]
         inject_stale_nonce,
@@ -468,7 +505,7 @@ fn run(o: Opts) -> Result<(), Fail> {
     };
     let chain = AmdChain::milan().map_err(|e| Fail::Transport(format!("pinned AMD certificates: {e}")))?;
     if o.step {
-        println!("{}", explain::INTRO);
+        println!("{}", if o.provision.is_some() { explain::INTRO_NEW } else { explain::INTRO });
     }
 
     let t = &o.target;
@@ -561,23 +598,53 @@ fn run(o: Opts) -> Result<(), Fail> {
         save(d, &exp.nonce, &raw, &s, Some(&vcek), Some(&verdict.to_string()))?;
     }
 
-    ui.stage("sending your disk passphrase", explain::PASSED);
-    ui.say("every check passed; sending the disk passphrase");
-    let mut key = match early_key.take() {
-        Some(k) => k,
-        None => read_key(&o.key)?,
+    let (command, mut key) = match &o.provision {
+        None => {
+            ui.stage("sending your disk passphrase", explain::PASSED);
+            ui.say("every check passed; sending the disk passphrase");
+            ("unlock", early_key.take().map_or_else(|| read_key(&o.key), Ok)?)
+        }
+        Some(r) => {
+            let about: String = r.lines().map(|l| format!("\n  {l}")).collect();
+            ui.stage("making your VM's disk", &explain::PASSED_NEW.replace("{request}", &about));
+            ui.say("every check passed; your VM will make its encrypted disk");
+            let mut password = match &r.password {
+                Some(p) => p.clone(),
+                None => ui::new_password(r.user()).map_err(Fail::Usage)?,
+            };
+            let mut key = match (early_key.take(), &o.key) {
+                (Some(k), _) => k,
+                (None, KeySource::Prompt) => ui::new_passphrase().map_err(Fail::Usage)?,
+                (None, src) => read_key(src)?,
+            };
+            let request = r.with_secrets(&password, &key);
+            password.fill(0);
+            key.fill(0);
+            ui.say("making the disk and starting from it; this takes a minute or two");
+            ("provision", request)
+        }
     };
     let tu = Instant::now();
-    let out = s.run(&["unlock"], Some(&key));
+    let out = s.run(&[command], Some(&key));
     key.fill(0);
     let out = out.map_err(Fail::Transport)?;
-    timing(&ui, &format!(", unlock {} ms", tu.elapsed().as_millis()));
+    timing(&ui, &format!(", {command} {} ms", tu.elapsed().as_millis()));
     let text = String::from_utf8_lossy(&out.stdout);
-    if !out.status.success() || !text.starts_with("stage0-unlock 1\nunlocked ") {
+    if !out.status.success() || !text.starts_with(&format!("stage0-{command} 1\nunlocked ")) {
         return Err(Fail::Refused(String::from_utf8_lossy(&out.stderr).trim().to_string()));
     }
     ui.say(&format!("VM: {}", text.lines().nth(1).unwrap_or("")));
-    ui.note(explain::DONE);
+    if o.provision.is_some() {
+        // It came over the attested channel: this is how the first login knows
+        // it has reached the same VM.
+        let (line, blob) = provision::login_host_key(&text).ok_or_else(|| {
+            Fail::Refused("its disk was made, but it did not say what its login host key is".into())
+        })?;
+        ui.say(&format!("your VM's login host key: {}", fingerprint(&blob)));
+        ui.say("for ~/.ssh/known_hosts, so that your first login checks it:");
+        println!("{} {line}", t.host);
+    }
+    ui.note(if o.provision.is_some() { explain::DONE_NEW } else { explain::DONE });
     Ok(())
 }
 

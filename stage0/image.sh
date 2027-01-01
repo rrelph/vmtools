@@ -4,6 +4,11 @@
 #
 #   usage: image.sh --ovmf <OVMF.fd> --out <dir>
 #                   [--vcpus 4[,8,...]] [--kernel <version>]
+#                   [--layout installed|provisioned]
+#
+# --layout: which disks the build is for, which is its command line's root=:
+# a VM Ubuntu's installer made (LVM in the encrypted volume; cmdline), or one
+# `provision` makes (the root file system itself; cmdline-provisioned).
 #
 # Run by build.sh, inside the throwaway Ubuntu 26.04 root it makes from
 # Ubuntu's archive as it was at one moment: everything the image is made of
@@ -68,16 +73,22 @@ VCPU_TYPE=EPYC-Milan
 # guest's measurement is the 0x1 one and no owner's tool accepts it.
 GUEST_FEATURES=0x21
 VMM_TYPE=QEMU       # whose initial register state the calculator models
-OUT="" OVMF="" VCPUS=4
+OUT="" OVMF="" VCPUS=4 LAYOUT=installed
 while [ $# -gt 0 ]; do
     case "$1" in
         --ovmf)   OVMF="$(realpath "$2")"; shift 2 ;;
         --out)    OUT="$2"; shift 2 ;;
         --vcpus)  VCPUS="$2"; shift 2 ;;
         --kernel) KVER="$2"; shift 2 ;;
+        --layout) LAYOUT="$2"; shift 2 ;;
         *) die "unknown argument: $1" ;;
     esac
 done
+case "$LAYOUT" in
+    installed) CMDLINE_FILE=cmdline ;;
+    provisioned) CMDLINE_FILE=cmdline-provisioned ;;
+    *) die "--layout: installed or provisioned" ;;
+esac
 [ -r "$OVMF" ] || die "--ovmf: not readable: $OVMF"
 [ -n "$OUT" ] || die "--out is required"
 [[ "$VCPUS" =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || die "--vcpus: a comma-separated list of counts"
@@ -229,7 +240,7 @@ sh "$S/mkinitramfs" -d "$C" -o "$OUT/initrd.img" "$KVER"
 # --- the manifest ---
 # One "key value" line each; the value is the rest of the line. Read it with
 # grep and cut, never by sourcing it.
-CMDLINE="$(cat "$HERE/cmdline")"
+CMDLINE="$(cat "$HERE/$CMDLINE_FILE")"
 sha() { sha256sum < "$1" | cut -d' ' -f1; }
 ver() { dpkg-query -W -f='${Version}' "$1"; }
 M="$OUT/manifest"
