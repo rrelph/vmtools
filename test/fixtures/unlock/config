@@ -1,0 +1,4 @@
+host = 192.0.2.10
+unlock-key = unlock-key.pub
+min-tcb = 4:0:31:222
+measurement = 46000416e5fd00418f0a38042933942cfe9c98f18a5b68fa30a1bbe2ec7d36e5b2c14723e6a0c47a15a15d8416d27140

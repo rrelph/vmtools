@@ -2,6 +2,8 @@
 //! then, release its disk key (design/attested-unlock-design.md, sections 7
 //! and 8).
 
+#[cfg(test)]
+mod by_hand;
 mod cert;
 mod config;
 mod explain;
@@ -104,6 +106,22 @@ struct Opts {
     inject_stale_nonce: bool,
 }
 
+impl Opts {
+    /// What a report must say, for this nonce and this session's host key.
+    fn expectations(&self, nonce: Vec<u8>, session_host_key: Vec<u8>) -> Expectations {
+        Expectations {
+            host_data: self.host_data,
+            nonce,
+            session_host_key,
+            measurements: self.measurements.clone(),
+            min_tcb: self.min_tcb,
+            min_abi: self.min_abi,
+            smt_allowed: self.smt_allowed,
+            chip_ids: self.chip_ids.clone(),
+        }
+    }
+}
+
 enum Fail {
     Usage(String),
     Checks,
@@ -122,7 +140,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let t0 = Instant::now();
-    let r = parse_args(args).and_then(run);
+    let r = parse_args(args, config::root()).and_then(run);
     let code = match r {
         Ok(()) => 0,
         Err(Fail::Usage(m)) => {
@@ -146,7 +164,8 @@ fn main() -> ExitCode {
     ExitCode::from(code)
 }
 
-fn parse_args(args: Vec<String>) -> Result<Opts, Fail> {
+/// `servers` is the folder the servers' own folders are in.
+fn parse_args(args: Vec<String>, servers: Option<PathBuf>) -> Result<Opts, Fail> {
     let u = |m: &str| Fail::Usage(m.to_string());
     let mut it = args.into_iter();
     let (mut step, mut port, mut jump, mut identity, mut key_file, mut dest) =
@@ -204,7 +223,7 @@ fn parse_args(args: Vec<String>) -> Result<Opts, Fail> {
 
     // <server>: a config of the owner's, which options given here override.
     // Measurements given here replace the config's rather than adding to them.
-    let server = match config::find(&dest) {
+    let server = match servers.and_then(|d| config::find(&d, &dest)) {
         Some(f) => Some(config::load(&dest, &f).map_err(Fail::Usage)?),
         None => None,
     };
@@ -521,16 +540,7 @@ fn run(o: Opts) -> Result<(), Fail> {
     }
 
     ui.stage("checking the proof", explain::CHECKS);
-    let exp = Expectations {
-        host_data: o.host_data,
-        nonce: n,
-        session_host_key: s.host_key.clone(),
-        measurements: o.measurements.clone(),
-        min_tcb: o.min_tcb,
-        min_abi: o.min_abi,
-        smt_allowed: o.smt_allowed,
-        chip_ids: o.chip_ids.clone(),
-    };
+    let exp = o.expectations(n, s.host_key.clone());
     let tc = Instant::now();
     let verdict = verify(&r, &vcek, &chain, &exp);
     let ms_verify = tc.elapsed().as_millis();
