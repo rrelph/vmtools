@@ -2,7 +2,7 @@
 #
 #   snp           report parsing and the section 8 checks (library)
 #   stage0-agent  runs inside stage 0 as sshd's ForceCommand (x86_64 guest)
-#   vmt-unlock    the guest owner's unlock tool
+#   vmtrust    the guest owner's unlock tool
 #   sev-snp-measure  launch measurement calculator; a Rust port of
 #                 virtee/sev-snp-measure 0.0.13, Apache-2.0 like its source
 #   vmt-unzstd    decompresses Ubuntu's zstd package data, which macOS's tar
@@ -14,7 +14,7 @@
 # checked against it. Vendoring is deferred to Phase 6 (design log, r49).
 [workspace]
 resolver = "3"
-members = ["snp", "stage0-agent", "vmt-unlock", "sev-snp-measure", "vmt-unzstd"]
+members = ["snp", "stage0-agent", "vmtrust", "sev-snp-measure", "vmt-unzstd"]
 # cargo-fuzz targets; development only, with their own lock (fuzz/Cargo.toml).
 exclude = ["fuzz"]
 
@@ -40,7 +40,7 @@ x509-cert = { version = "=0.2.5", default-features = false }
 # zstd decoding, pure Rust (vmt-unzstd only). `hash` brings twox-hash, to
 # check each frame's content checksum. No build.rs in either.
 ruzstd = { version = "=0.9.0", default-features = false, features = ["std", "hash"] }
-# The terminal, for the passphrase prompt (vmt-unlock), and kexec_file_load,
+# The terminal, for the passphrase prompt (vmtrust), and kexec_file_load,
 # memfd_create and reboot for the stage 0 agent's handoff. Already in the
 # graph, through sha2's cpufeatures; it has a build.rs.
 libc = { version = "=0.2.189", default-features = false }

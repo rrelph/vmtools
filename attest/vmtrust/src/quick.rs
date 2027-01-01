@@ -1,8 +1,8 @@
-//! `vmt-unlock new` and `vmt-unlock setup`: a new server in two commands.
+//! `vmtrust new` and `vmtrust setup`: a new server in two commands.
 //!
 //! They add no way around anything: `new` runs ssh-keygen and ssh-add, and
 //! prints each command it runs, so that all of it can be done by hand;
-//! `setup` saves the server's settings and then does what `--provision` does,
+//! `setup` saves the server's settings and then does what `provision` does,
 //! with the same checks. What the operator replies is data: four settings are
 //! taken from it, each checked, and nothing else in it has any effect. Which
 //! keys to use was settled by `new`.
@@ -22,12 +22,12 @@ use crate::{provision, ssh, ui};
 
 const KEY: &str = ".ssh/id_ed25519_cvm";
 const ENROLLMENT: &str = "enrollment";
-const FIRST_LINE: &str = "vmt-unlock enrollment 1";
+const FIRST_LINE: &str = "vmtrust enrollment 1";
 /// The last line of the operator's reply.
 const END: &str = "=== End of reply ===";
 
 fn say(m: &str) {
-    println!("vmt-unlock: {m}");
+    println!("vmtrust: {m}");
 }
 
 fn home() -> Result<PathBuf, String> {
@@ -42,10 +42,9 @@ fn short(p: &Path) -> String {
     }
 }
 
-/// The server's name is also its hostname and its folder's name, and never a
-/// command of ours.
+/// The server's name is also its hostname and its folder's name.
 fn valid_server(s: &str) -> bool {
-    s.len() <= 31 && provision::valid_hostname(s) && !matches!(s, "new" | "setup")
+    s.len() <= 31 && provision::valid_hostname(s)
 }
 
 fn valid_login(s: &str) -> bool {
@@ -87,7 +86,7 @@ pub fn which(root: &Path) -> Result<String, String> {
     made.retain(|n| !waiting.contains(n));
     match (made.is_empty(), waiting.first()) {
         (false, _) => pick(made),
-        (true, Some(w)) => Err(format!("{w} is not made yet. When our reply comes: vmt-unlock setup {w}")),
+        (true, Some(w)) => Err(format!("{w} is not made yet. When our reply comes: vmtrust setup {w}")),
         (true, None) => Err("no server or destination given".into()),
     }
 }
@@ -141,7 +140,7 @@ fn run(program: &str, args: &[&str], dir: &Path) -> Result<(), String> {
     let ok = Command::new(program).args(args).current_dir(dir).status();
     match ok.map_err(|e| format!("{program}: {e}"))?.success() {
         true => Ok(()),
-        false => Err(format!("{program} did not finish. Run the same vmt-unlock command again to go on.")),
+        false => Err(format!("{program} did not finish. Run the same vmtrust command again to go on.")),
     }
 }
 
@@ -157,7 +156,7 @@ fn private_dir(d: &Path) -> Result<(), String> {
     DirBuilder::new().recursive(true).mode(0o700).create(d).map_err(|e| format!("{}: {e}", short(d)))
 }
 
-/// `vmt-unlock new [<server>] [--solo] [--login-user NAME]`: asks for the
+/// `vmtrust new [<server>] [--solo] [--login-user NAME]`: asks for the
 /// names, unless the server's is given.
 pub fn new(args: &[String], servers: Option<PathBuf>) -> Result<(), String> {
     let (mut server, mut solo, mut user) = (None, false, None);
@@ -189,7 +188,7 @@ pub fn new(args: &[String], servers: Option<PathBuf>) -> Result<(), String> {
             say("a new server. Its name may have lowercase letters, digits and hyphens.");
             loop {
                 let s = ui::ask("Name for the server: ")
-                    .ok_or("new: no name was typed; it can also be given: vmt-unlock new <server>")?;
+                    .ok_or("new: no name was typed; it can also be given: vmtrust new <server>")?;
                 match free(&s) {
                     Ok(()) => break s,
                     Err(e) => println!("{e}"),
@@ -237,7 +236,7 @@ pub fn new(args: &[String], servers: Option<PathBuf>) -> Result<(), String> {
         };
         if added.is_err() {
             say(&format!(
-                "WARNING: your SSH agent did not take it. Before `vmt-unlock setup {server}`, \
+                "WARNING: your SSH agent did not take it. Before `vmtrust setup {server}`, \
                           run: ssh-add {}",
                 short(&key)
             ));
@@ -286,7 +285,7 @@ pub fn new(args: &[String], servers: Option<PathBuf>) -> Result<(), String> {
     if !solo {
         say(&format!("Keep a copy of {} somewhere other than this computer.", short(&dir.join("private"))));
     }
-    say(&format!("When the reply comes: vmt-unlock setup {server}"));
+    say(&format!("When the reply comes: vmtrust setup {server}"));
     Ok(())
 }
 
@@ -421,8 +420,8 @@ pub struct Setup {
     user: String,
 }
 
-/// `vmt-unlock setup [<server>] [options]`: save the settings; then the
-/// arguments for `--provision`, the owner's own options last.
+/// `vmtrust setup [<server>] [options]`: save the settings; then the
+/// arguments for `provision`, the owner's own options last.
 pub fn setup(args: &[String], servers: Option<PathBuf>) -> Result<(Setup, Vec<String>), String> {
     let root = servers.ok_or("HOME is not set")?;
     let (named, options) = match args {
@@ -436,7 +435,7 @@ pub fn setup(args: &[String], servers: Option<PathBuf>) -> Result<(Setup, Vec<St
         Some(s) if valid_server(&s) => (s, None),
         Some(_) => return Err("setup: give the server's name first, then any options".into()),
         None if waiting.is_empty() => {
-            return Err("no server is waiting for a reply: start with vmt-unlock new".into());
+            return Err("no server is waiting for a reply: start with vmtrust new".into());
         }
         None if waiting.len() == 1 || waiting.iter().any(|w| root.join(w).join("config").exists()) => {
             (pick(waiting)?, None)
@@ -451,7 +450,7 @@ pub fn setup(args: &[String], servers: Option<PathBuf>) -> Result<(Setup, Vec<St
         .ok()
         .and_then(|t| Enrollment::parse(&t))
         .filter(|e| e.server == server)
-        .ok_or_else(|| format!("no server called {server} is waiting: start with vmt-unlock new"))?;
+        .ok_or_else(|| format!("no server called {server} is waiting: start with vmtrust new"))?;
     let config = dir.join("config");
     if config.exists() {
         say(&format!(
@@ -465,7 +464,7 @@ pub fn setup(args: &[String], servers: Option<PathBuf>) -> Result<(Setup, Vec<St
         say("its `image` and `measurement` are the reply's word for what your VM should be: the");
         say("operator's guides say how to work both out yourself");
     }
-    let mut a = vec!["--provision".to_string(), "--hostname".into(), server.clone()];
+    let mut a = vec!["--hostname".to_string(), server.clone()];
     a.extend(["--login-user".to_string(), e.user.clone(), server.clone()]);
     a.extend_from_slice(options);
     Ok((Setup { dir, server, user: e.user }, a))
@@ -479,7 +478,7 @@ fn append(f: &Path, text: &str) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", short(f)))
 }
 
-/// ssh's settings for the server. The address is there too, for vmt-unlock's
+/// ssh's settings for the server. The address is there too, for vmtrust's
 /// own connections, which name it.
 fn ssh_settings(server: &str, host: &str, user: &str, mac: bool) -> String {
     let keychain = if mac { "  UseKeychain yes\n" } else { "" };
@@ -529,7 +528,7 @@ impl Setup {
         };
         println!();
         say(&format!("Your server is starting. In half a minute, log in: {login}"));
-        say(&format!("After every restart it waits for you: vmt-unlock {server}"));
+        say(&format!("After every restart it waits for you: vmtrust unlock {server}"));
         Ok(())
     }
 }
@@ -563,7 +562,7 @@ mod tests {
         for e in [enrollment(None), enrollment(Some(&format!("{K} web unlock key")))] {
             assert_eq!(Enrollment::parse(&e.text()), Some(e));
         }
-        assert_eq!(Enrollment::parse("vmt-unlock enrollment 2\n"), None);
+        assert_eq!(Enrollment::parse("vmtrust enrollment 2\n"), None);
     }
 
     #[test]
@@ -607,7 +606,7 @@ mod tests {
     fn a_reply_says_which_server_it_is_for() {
         assert_eq!(reply_server(&reply()), Ok("web".into()));
         assert_eq!(reply_server("> Machine name:  mail \r\n"), Ok("mail".into()));
-        for t in ["", "Machine name: ../web\n", "Machine name:\n", "Machine name: setup\n"] {
+        for t in ["", "Machine name: ../web\n", "Machine name:\n"] {
             assert!(reply_server(t).is_err(), "{t:?}");
         }
     }

@@ -1,4 +1,4 @@
-# release — on a tag vmtools-X.Y.Z: builds the prebuilt vmt-unlock with
+# release — on a tag vmtools-X.Y.Z: builds the prebuilt vmtrust with
 # release/build.sh and puts it, with its SHA256SUMS, in a *draft* release.
 #
 # A draft, because a person publishes it: after building the same tag on a
@@ -44,5 +44,5 @@ jobs:
       - name: draft release
         run: |
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" \
-            --notes "Prebuilt vmt-unlock. To check these files, run release/build.sh from this tag on any x86_64 Linux machine and compare SHA256SUMS." \
-            out/vmt-unlock-macos out/vmt-unlock-linux-x86_64 out/SHA256SUMS
+            --notes "Prebuilt vmtrust. To check these files, run release/build.sh from this tag on any x86_64 Linux machine and compare SHA256SUMS." \
+            out/vmtrust-macos out/vmtrust-linux-x86_64 out/SHA256SUMS

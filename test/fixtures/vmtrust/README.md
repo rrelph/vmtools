@@ -1,7 +1,7 @@
 # OpenSSH certificate fixtures
 
-Test keys and certificates for vmt-unlock's certificate checks
-(`attest/vmt-unlock/src/cert.rs`), made with OpenSSH's own `ssh-keygen`
+Test keys and certificates for vmtrust's certificate checks
+(`attest/vmtrust/src/cert.rs`), made with OpenSSH's own `ssh-keygen`
 (OpenSSH_9.6p1 Ubuntu-3ubuntu13.19, with `TZ=UTC`) so the reader is tested
 against what OpenSSH writes, not only against an encoder of our own.
 

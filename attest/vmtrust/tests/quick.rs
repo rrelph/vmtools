@@ -1,4 +1,4 @@
-//! `vmt-unlock new` and `setup` with the real ssh-keygen, in a home folder of
+//! `vmtrust new` and `setup` with the real ssh-keygen, in a home folder of
 //! their own. ssh-keygen asks a program for the passphrases (SSH_ASKPASS).
 
 use std::fs;
@@ -45,7 +45,7 @@ impl Home {
 
     fn start(&self, args: &[&str], input: &str, tty: Option<&OwnedFd>) -> Output {
         let tty = tty.map(|t| t.as_raw_fd());
-        let mut c = Command::new(env!("CARGO_BIN_EXE_vmt-unlock"));
+        let mut c = Command::new(env!("CARGO_BIN_EXE_vmtrust"));
         c.args(args)
             .current_dir(&self.0)
             .env_clear()
@@ -74,7 +74,7 @@ impl Home {
     }
 
     fn server(&self, f: &str) -> PathBuf {
-        self.0.join(".config/vmt-unlock/web").join(f)
+        self.0.join(".config/vmtrust/web").join(f)
     }
 }
 
@@ -111,7 +111,7 @@ fn an_organization_server() {
     let unlock = fs::read_to_string(h.server("private/unlock-key.pub")).unwrap();
     assert_eq!(
         enrollment,
-        format!("vmt-unlock enrollment 1\nmachine web\nuser ana\nlogin-key {login}unlock-key {unlock}")
+        format!("vmtrust enrollment 1\nmachine web\nuser ana\nlogin-key {login}unlock-key {unlock}")
     );
     assert_eq!(mode(&h.server("private")), 0o700);
     assert_eq!(mode(&h.server("private/unlock-key")), 0o600);
@@ -165,17 +165,17 @@ fn names_are_asked_for() {
         shown.contains("Name for the server: ") && shown.contains("Your username on it [ana]: "),
         "{shown}"
     );
-    assert!(text(&o).contains("vmt-unlock setup web\n"), "{}", text(&o));
+    assert!(text(&o).contains("vmtrust setup web\n"), "{}", text(&o));
     assert!(fs::read_to_string(h.server("enrollment")).unwrap().contains("machine web\nuser ana\n"));
 
     // Nothing to unlock yet.
-    let o = h.run(&[], "");
+    let o = h.run(&["unlock"], "");
     assert!(o.status.code() == Some(2) && text(&o).contains("web is not made yet"), "{}", text(&o));
 
     // Two wait: the reply says which. One for neither is refused.
     let (o, _) = h.run_typed(&["new", "--solo"], "mail\nroot\neve\n", "");
     assert!(o.status.success(), "{}", text(&o));
-    let other = h.0.join(".config/vmt-unlock/mail");
+    let other = h.0.join(".config/vmtrust/mail");
     assert!(fs::read_to_string(other.join("enrollment")).unwrap().contains("machine mail\nuser eve\n"));
     for name in ["", "Machine name: shop", "Machine name: ../web"] {
         let o = h.run(&["setup", "-p", "1"], &reply(name));
@@ -192,17 +192,55 @@ fn names_are_asked_for() {
 
     // Made, as `setup` leaves them: the only one needs no name, two do.
     fs::remove_file(h.server("enrollment")).unwrap();
-    let o = h.run(&["-p", "1"], "");
+    let o = h.run(&["unlock", "-p", "1"], "");
     assert!(o.status.code() == Some(3) && text(&o).contains("server web\n"), "{}", text(&o));
     fs::copy(h.server("config"), other.join("config")).unwrap();
     fs::remove_file(other.join("enrollment")).unwrap();
-    let o = h.run(&["-p", "1"], "");
+    let o = h.run(&["unlock", "-p", "1"], "");
     assert!(o.status.code() == Some(2) && text(&o).contains("mail, web"), "{}", text(&o));
-    let (o, _) = h.run_typed(&["-p", "1"], "mail\n", "");
+    let (o, _) = h.run_typed(&["unlock", "-p", "1"], "mail\n", "");
     assert!(o.status.code() == Some(3) && text(&o).contains("server mail\n"), "{}", text(&o));
     // A name that is taken is asked for again; Control-D ends it.
     let (o, _) = h.run_typed(&["new"], "web\n\u{4}", "");
     assert!(o.status.code() == Some(2) && text(&o).contains("called web already"), "{}", text(&o));
+}
+
+#[test]
+fn folders_under_the_old_name_move() {
+    let h = Home::new("move");
+    let (old, new) = (h.0.join(".config/vmt-unlock"), h.0.join(".config/vmtrust"));
+    let put = |f: PathBuf, t: &str| {
+        fs::create_dir_all(f.parent().unwrap()).unwrap();
+        fs::write(f, t).unwrap();
+    };
+    let get = |f: PathBuf| fs::read_to_string(f).unwrap();
+    let key = old.join("second/private/unlock-key");
+    put(key.clone(), "second's key");
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
+    put(old.join("first/config"), "host = 127.0.0.1\n");
+    put(old.join("web/private/unlock-key"), "the old web's key");
+    put(new.join("web/private/unlock-key"), "the new web's key");
+    put(h.0.join(".cache/vmt-unlock/vcek/x.der"), "x");
+
+    // Nothing moves for a question about the tool.
+    assert!(h.run(&["--help"], "").status.success() && key.exists());
+
+    let o = h.run(&["unlock", "first"], "");
+    assert!(text(&o).contains(": first, second\n") && text(&o).contains("WARNING: left"), "{}", text(&o));
+    assert_eq!(get(new.join("second/private/unlock-key")), "second's key");
+    assert_eq!(mode(&new.join("second/private/unlock-key")), 0o600);
+    assert_eq!(get(new.join("web/private/unlock-key")), "the new web's key");
+    assert_eq!(get(old.join("web/private/unlock-key")), "the old web's key");
+    assert!(h.0.join(".cache/vmtrust/vcek/x.der").exists());
+
+    // The one left gets another name, by hand: then it moves too, and the old
+    // place leads to the new one.
+    fs::rename(old.join("web"), old.join("web-old")).unwrap();
+    let o = h.run(&["unlock", "first"], "");
+    assert!(text(&o).contains(": web-old\n") && !text(&o).contains("WARNING"), "{}", text(&o));
+    assert_eq!(fs::read_link(&old).unwrap(), Path::new("vmtrust"));
+    assert_eq!(get(old.join("web-old/private/unlock-key")), "the old web's key");
+    assert!(!text(&h.run(&["unlock", "first"], "")).contains("moved"));
 }
 
 #[test]
@@ -211,12 +249,14 @@ fn what_cannot_be_a_server_is_refused() {
     for args in [
         &["new"][..],
         &["new", "Web"],
-        &["new", "setup"],
         &["new", "../web"],
         &["new", "web", "--login-user", "root"],
         &["new", "web", "--quick"],
         &["setup", "web"],
         &["setup"],
+        &["unlock"],
+        &["web"],
+        &["--step", "web"],
         &[],
     ] {
         let o = h.run(args, "");

@@ -1,5 +1,5 @@
 [package]
-name = "vmt-unlock"
+name = "vmtrust"
 description = "Verify a stage 0 guest's attestation report, then release its disk key"
 # The workspace's version, like every member: one number per release
 # (tag vmtools-X.Y.Z). It changes the stage 0 agent's binary too, and so the

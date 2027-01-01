@@ -1,4 +1,4 @@
-//! What `--provision` asks stage 0 for (attest/stage0-agent/src/provision.rs,
+//! What `setup` and `provision` ask stage 0 for (attest/stage0-agent/src/provision.rs,
 //! which checks it all again).
 
 use std::fs;
@@ -73,18 +73,18 @@ impl Options {
     }
 
     pub fn request(self, identity: Option<&Path>) -> Result<Request, String> {
-        let hostname = self.hostname.ok_or("--provision needs --hostname, the new VM's name for itself")?;
+        let hostname = self.hostname.ok_or("provision needs --hostname, the new VM's name for itself")?;
         if !valid_hostname(&hostname) {
             return Err("--hostname: lowercase letters, digits and hyphens, 63 at most".into());
         }
-        let user = self.user.ok_or("--provision needs --login-user, your account on the new VM")?;
+        let user = self.user.ok_or("provision needs --login-user, your account on the new VM")?;
         if !valid_user(&user) {
             return Err("--login-user: lowercase letters, digits, _ and -, 32 at most, beginning with a \
                         letter"
                 .into());
         }
         let image = self.image.ok_or(
-            "--provision needs the master image's fingerprint: a line `image = ...` in the config, or --image",
+            "provision needs the master image's fingerprint: a line `image = ...` in the config, or --image",
         )?;
         if !valid_image(&image) {
             return Err("image: expected <blocks>:<salt>:<root hash>, as it is published".into());
@@ -92,7 +92,7 @@ impl Options {
         let file = self
             .login_key
             .or_else(|| identity.map(|i| PathBuf::from(format!("{}.pub", i.display()))))
-            .ok_or("--provision needs --login-key, the SSH key that logs in to the new VM")?;
+            .ok_or("provision needs --login-key, the SSH key that logs in to the new VM")?;
         let text = fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
         let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
         let key = match lines[..] {

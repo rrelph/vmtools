@@ -175,7 +175,7 @@ mod tests {
     use super::*;
     use snp::sshkey::ed25519_blob_from_line;
 
-    const FIX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/fixtures/vmt-unlock/");
+    const FIX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/fixtures/vmtrust/");
     // 2026-01-01T00:00:00Z and 2027-01-01T00:00:00Z: year-cert.pub's validity.
     const START: u64 = 1_767_225_600;
     const END: u64 = 1_798_761_600;

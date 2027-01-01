@@ -1,4 +1,4 @@
-//! The one place vmt-unlock talks to the person running it. Plain and --step
+//! The one place vmtrust talks to the person running it. Plain and --step
 //! mode go through the same calls, so they run the same stages in the same
 //! order; --step only adds the explanations and the pauses.
 
@@ -23,7 +23,7 @@ impl Ui {
 
     /// A line of progress, in both modes.
     pub fn say(&self, m: &str) {
-        println!("vmt-unlock: {m}");
+        println!("vmtrust: {m}");
     }
 
     /// The start of a stage. In --step mode: a heading, what is about to

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# unlock-by-hand.sh — what vmt-unlock does, with ordinary tools: bash, ssh,
+# unlock-by-hand.sh — what vmtrust does, with ordinary tools: bash, ssh,
 # ssh-keygen, openssl, curl, od, dd, sed, awk. It makes the same ten checks,
 # numbered the same, and gives the same verdict, so an owner who would rather
 # not trust our program can read this one and get the same result, less
@@ -10,7 +10,7 @@
 #   unlock-by-hand.sh [options] --verify <dir> <config>
 #                         check saved evidence and send nothing. <dir> holds
 #                         nonce.bin, report.bin, session-hostkey.pub and
-#                         vcek.der (or vcek.pem), as vmt-unlock keeps them
+#                         vcek.der (or vcek.pem), as vmtrust keeps them
 #
 #   unlock-by-hand.sh [options] --provision --hostname NAME --login-user NAME
 #                     [--login-key FILE] [--password-file FILE]
@@ -28,17 +28,17 @@
 #   --save DIR            keep the evidence in DIR (on a failed check it is
 #                         kept anyway, in ./unlock-by-hand-evidence-<time>)
 #
-# <config> is vmt-unlock's own file, ~/.config/vmt-unlock/<server>/config:
+# <config> is vmtrust's own file, ~/.config/vmtrust/<server>/config:
 # host, port, user, jump, identity, certificate, unlock-key, min-tcb,
 # measurement and image. UNLOCK_BY_HAND_VCEK=<file> uses an AMD certificate (DER) you
 # already have instead of fetching it; it is checked just the same.
 #
-# Exit status, as vmt-unlock's: 0 unlocked (or, with --verify, every check
+# Exit status, as vmtrust's: 0 unlocked (or, with --verify, every check
 # passed); 1 a check failed, nothing sent; 2 usage or configuration;
 # 3 connection or protocol error, nothing sent; 4 the VM did not unlock.
 #
-# A test runs this and vmt-unlock on the same good and bad reports and fails
-# if they disagree (attest/vmt-unlock/src/by_hand.rs). What vmt-unlock has
+# A test runs this and vmtrust on the same good and bad reports and fails
+# if they disagree (attest/vmtrust/src/by_hand.rs). What vmtrust has
 # and this does not: --step's explanations (though this too shows what it is
 # about to send before a --provision), a cache of AMD's certificates, and a
 # look at your own certificate before it connects.
@@ -178,7 +178,7 @@ result() {  # result <number> <name>
 }
 
 # The ARK and ASK for Milan, AMD's two signing certificates: the files
-# vmt-unlock has built in, and their SHA-256 (attest/snp/src/certs.rs).
+# vmtrust has built in, and their SHA-256 (attest/snp/src/certs.rs).
 PINS="$(dirname "${BASH_SOURCE[0]}")/../attest/snp/pins"
 ARK_SHA256=69d063b45344d26a2e94e1f4210de49ef555308287d4c174445c95639a540bcd
 ASK_SHA256=67d303bd3905fd38db8b20e0793699870e7fa612eaad5dec358293fd8c0bac1b

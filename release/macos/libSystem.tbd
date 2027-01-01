@@ -1,5 +1,5 @@
 --- !tapi-tbd
-# The system functions vmt-unlock calls on a Mac, and nothing else: a list of
+# The system functions vmtrust calls on a Mac, and nothing else: a list of
 # names, not Apple's code. With it release/build.sh links the Mac binary
 # without Apple's SDK, which differs from one Mac to the next, and on any
 # machine. A function missing here stops the build, naming it; add it (the
@@ -23,14 +23,13 @@ exports:
                         _clock_gettime, _closedir, _confstr,
                         _copyfile_state_alloc, _copyfile_state_free,
                         _copyfile_state_get, _dirfd, _dispatch_release,
-                        _dispatch_semaphore_create,
-                        _dispatch_semaphore_signal, _dispatch_semaphore_wait,
-                        _dlsym, _dup, _dup2, _execvp, _fchmod, _fclonefileat,
-                        _fcntl, _fcopyfile, _fork, _free, _getcwd, _getenv,
-                        _getpid, _ioctl, _isatty, _localtime_r, _malloc,
-                        _memcmp, _memcpy, _memmove, _mkdir, _mmap, _mprotect,
-                        _munmap, _nanosleep, _open, _openat, _pause, _pipe,
-                        _poll, _posix_memalign,
+                        _dispatch_semaphore_create, _dispatch_semaphore_signal,
+                        _dispatch_semaphore_wait, _dlsym, _dup, _dup2, _execvp,
+                        _fchmod, _fclonefileat, _fcntl, _fcopyfile, _fork,
+                        _free, _getcwd, _getenv, _getpid, _ioctl, _isatty,
+                        _localtime_r, _malloc, _memcmp, _memcpy, _memmove,
+                        _mkdir, _mmap, _mprotect, _munmap, _nanosleep, _open,
+                        _openat, _pause, _pipe, _poll, _posix_memalign,
                         _posix_spawn_file_actions_adddup2,
                         _posix_spawn_file_actions_destroy,
                         _posix_spawn_file_actions_init,
@@ -43,12 +42,12 @@ exports:
                         _pthread_mutex_unlock, _pthread_mutexattr_destroy,
                         _pthread_mutexattr_init, _pthread_mutexattr_settype,
                         _pthread_self, _pthread_setname_np,
-                        _pthread_threadid_np, _raise, _read, _realloc,
-                        _rename, _setgid, _setgroups, _setpgid, _setsid,
+                        _pthread_threadid_np, _raise, _read, _realloc, _rename,
+                        _rmdir, _setgid, _setgroups, _setpgid, _setsid,
                         _setuid, _sigaction, _sigaddset, _sigaltstack,
-                        _sigemptyset, _signal, _strerror_r, _strlen, _sysconf,
-                        _tcflush, _tcgetattr, _tcsetattr, _unlink, _unlinkat,
-                        _waitpid, _write, _writev, dyld_stub_binder ]
+                        _sigemptyset, _signal, _strerror_r, _strlen, _symlink,
+                        _sysconf, _tcflush, _tcgetattr, _tcsetattr, _unlink,
+                        _unlinkat, _waitpid, _write, _writev, dyld_stub_binder ]
   - targets:         [ x86_64-macos ]
     symbols:         [ ___bzero, '_close$NOCANCEL', '_fdopendir$INODE64',
                         '_fstat$INODE64', '_lstat$INODE64',

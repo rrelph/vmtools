@@ -1,10 +1,10 @@
 # The unlock exchange, in full
 
-What passes between a VM's stage 0 and its owner's unlock tool, `vmt-unlock`,
+What passes between a VM's stage 0 and its owner's unlock tool, `vmtrust`,
 when the VM starts, and why each part is there. This describes the code in
 this repository: `stage0/` (the boot scripts and `install.sh`),
 `attest/stage0-agent` (the program stage 0 runs for each request),
-`attest/vmt-unlock` (the owner's tool) and `attest/snp` (the report, the
+`attest/vmtrust` (the owner's tool) and `attest/snp` (the report, the
 binding and the checks, shared by both). Where this document and the code
 disagree, the code is what runs; please fix whichever is wrong.
 
@@ -27,7 +27,7 @@ connects, its SSH layer records the host key the server actually presented:
 *the session's host key*, whose private half the far end of this connection
 holds.
 
-**Owner's computer (`vmt-unlock`):** makes a nonce, 32 random bytes from
+**Owner's computer (`vmtrust`):** makes a nonce, 32 random bytes from
 `/dev/urandom`, and sends it as text, 64 lowercase hex digits, as the SSH
 command:
 
@@ -129,7 +129,7 @@ SSH connection, encrypted to the host key the report vouches for.
 
 | Party | Runs | Trusted by the owner for |
 |---|---|---|
-| The owner's computer | `vmt-unlock`, OpenSSH's `ssh`, `ssh-keygen`, `ssh-add`, `curl` | everything: it holds the disk passphrase and the keys |
+| The owner's computer | `vmtrust`, OpenSSH's `ssh`, `ssh-keygen`, `ssh-add`, `curl` | everything: it holds the disk passphrase and the keys |
 | The host (the provider's server, and the provider) | QEMU, libvirt, OVMF, the network path | **nothing**. It can stop the VM or refuse to start it, and that is all it should be able to do |
 | The VM's processor (AMD SEV-SNP firmware) | the guest's memory encryption; signs reports | the report's contents, through AMD's certificate chain |
 | AMD's key distribution service (KDS) | serves the VCEK for a chip and TCB | nothing: what it serves must chain to the ARK and ASK pinned in the tool |
@@ -263,8 +263,8 @@ would refuse to start sshd (step 3), and the owner would see the wrong
 
 ## The owner's side, before connecting
 
-`vmt-unlock <server>` reads `~/.config/vmt-unlock/<server>/config`
-(`$XDG_CONFIG_HOME` respected; `attest/vmt-unlock/src/config.rs`), with
+`vmtrust unlock <server>` reads `~/.config/vmtrust/<server>/config`
+(`$XDG_CONFIG_HOME` respected; `attest/vmtrust/src/config.rs`), with
 command-line options overriding it. From it:
 
 - **The VM**: `host`, `port` (default 2222), `user` (default `root`), and
@@ -287,7 +287,7 @@ refusing with the `ssh-add` command to run if not, then signs, through the
 agent, in the session's private folder:
 
 ```
-ssh-keygen -q -U -s solo.pub -I "vmt-unlock solo <unix time>" -n unlock -O clear -V -1m:+5m solo.pub
+ssh-keygen -q -U -s solo.pub -I "vmtrust solo <unix time>" -n unlock -O clear -V -1m:+5m solo.pub
 ```
 
 `-U` keeps the private half in the agent. Valid from a minute ago (clock
@@ -295,7 +295,7 @@ skew) for five minutes, for the one principal stage 0 accepts, with no
 extensions; gone with the session's folder.
 
 **The certificate is checked before anything connects**
-(`attest/vmt-unlock/src/cert.rs`). The one this unlock will present (the
+(`attest/vmtrust/src/cert.rs`). The one this unlock will present (the
 configured `certificate`, or, with none configured, ssh's own default
 `<identity>-cert.pub` if it exists; never a solo server's, which is made for
 this unlock) is read and judged as stage 0's sshd would judge it, so a
@@ -315,7 +315,7 @@ still take, and the message gives today's date so that shows.
 
 **The passphrase source** is decided now but read later: from `--key-file`
 (read first, byte for byte, so a wrong path fails before anything
-connects), standard input (`--key-file -`), `$VMT_UNLOCK_PASSPHRASE`, or a
+connects), standard input (`--key-file -`), `$VMTRUST_PASSPHRASE`, or a
 prompt (`Disk passphrase: `, echo off, on `/dev/tty`; the line ending is the
 Enter key and is not sent). Every source but a file is read only after every
 check has passed.
@@ -323,7 +323,7 @@ check has passed.
 ## One SSH connection, and the host key it records
 
 Everything happens over **one** SSH connection: a ControlMaster, with each
-request a session multiplexed over it (`attest/vmt-unlock/src/ssh.rs`). A
+request a session multiplexed over it (`attest/vmtrust/src/ssh.rs`). A
 second, independent connection would not be bound to the report, and would
 reopen the relay attack below.
 
@@ -427,7 +427,7 @@ firmware levels. The tool looks it up by the report's `CHIP_ID` and
 `REPORTED_TCB` (using these before the report is verified is safe: a wrong
 VCEK fails to chain, or fails the signature):
 
-1. The cache, `$XDG_CACHE_HOME/vmt-unlock/vcek/` (or `~/.cache/…`, or
+1. The cache, `$XDG_CACHE_HOME/vmtrust/vcek/` (or `~/.cache/…`, or
    `--vcek-cache`), file `milan-<chip_id hex>-<bl>-<tee>-<snp>-<ucode>.der`.
    Most unlocks need nothing more, and AMD learns nothing.
 2. Otherwise, unless `--offline`, AMD KDS:
@@ -493,7 +493,7 @@ The signed bytes are `0x000` to `0x29F`.
     and neither shown nor counted.
 
 **If any check fails**, nothing is sent. The tool keeps the evidence, none of
-it secret, in `./vmt-unlock-evidence-<unix time>/` (or `--save`'s folder):
+it secret, in `./vmtrust-evidence-<unix time>/` (or `--save`'s folder):
 `nonce.bin`, `report.bin`, `session-hostkey.pub`, `vcek.der` and
 `verdict.txt`. It prints `VERIFICATION FAILED. The disk passphrase was not
 sent.` and exits 1. The SSH connection closes; stage 0 keeps waiting.
@@ -571,7 +571,7 @@ waiting for another attempt.
 
 **The tool** reports success only if the session exited 0 and its output
 begins with `stage0-unlock 1`, newline, `unlocked `. It then prints
-`vmt-unlock: VM: unlocked <device>` and exits 0. Anything else is "the VM did
+`vmtrust: VM: unlocked <device>` and exits 0. Anything else is "the VM did
 not unlock", with stage 0's error text, exit 4.
 
 ## A new VM: `provision`, instead of `unlock`
@@ -746,11 +746,11 @@ places, and compared), and a way to choose the right chain for a report.
 
 - **The pinned chain:** `attest/snp/pins/ark-milan.der` and `ask-milan.der`,
   their SHA-256 constants, and `AmdChain::milan()` (`attest/snp/src/certs.rs`),
-  which `vmt-unlock` uses unconditionally.
+  which `vmtrust` uses unconditionally.
 - **The VCEK's product check:** check 1 requires a Milan VCEK
   (`attest/snp/src/verify.rs`).
 - **AMD KDS:** the VCEK's address names the product (`/vcek/v1/Milan/…`),
-  and the cache's file names begin `milan-` (`attest/vmt-unlock/src/kds.rs`).
+  and the cache's file names begin `milan-` (`attest/vmtrust/src/kds.rs`).
 - **The TCB layout:** `Tcb::from_u64` reads Milan's (and Genoa's) layout
   (`attest/snp/src/report.rs`); later generations lay TCB_VERSION out
   differently, which the TCB minimums (check 9), the VCEK lookup and the
@@ -779,18 +779,18 @@ generation.
 
 ## Doing it with standard commands
 
-Nothing in the owner's side needs vmt-unlock. Every step can be done with
+Nothing in the owner's side needs vmtrust. Every step can be done with
 commands a Mac or a Linux machine already has, and `docs/unlock-by-hand.sh`
 does, with the same verdict (below). Even the single connection is no exception:
-vmt-unlock does no SSH of its own. It runs the stock `ssh` client and uses
+vmtrust does no SSH of its own. It runs the stock `ssh` client and uses
 OpenSSH's ControlMaster, which anyone can use from a shell.
 
 | Step | With standard commands |
 |---|---|
 | Nonce | `openssl rand -hex 32` |
-| One connection | `ssh -M -S <socket> -o UserKnownHostsFile=<private file> -o StrictHostKeyChecking=accept-new -N -f -p 2222 root@<vm>` opens it; every later `ssh -S <socket> root@<vm> …` rides it. This is exactly what vmt-unlock runs |
+| One connection | `ssh -M -S <socket> -o UserKnownHostsFile=<private file> -o StrictHostKeyChecking=accept-new -N -f -p 2222 root@<vm>` opens it; every later `ssh -S <socket> root@<vm> …` rides it. This is exactly what vmtrust runs |
 | The session's host key | read it from that private known_hosts file (not from the reply), and base64-decode it for the blob |
-| A solo server's certificate | `ssh-keygen -U -s …` through the agent: also exactly what vmt-unlock runs |
+| A solo server's certificate | `ssh-keygen -U -s …` through the agent: also exactly what vmtrust runs |
 | `attest` | `ssh -S <socket> root@<vm> attest $nonce`, and split the three reply lines with `sed` |
 | REPORT_DATA | SHA-512 of the nonce's bytes and the blob (`openssl dgst -sha512`, or `shasum -a 512`), compared with the 64 bytes at 0x50 of the report (`od`, or `xxd`) |
 | Measurement, HOST_DATA, VMPL, chip ID, TCB | fixed offsets in the report, read the same way and compared as hex |
@@ -814,7 +814,7 @@ OpenSSH's ControlMaster, which anyone can use from a shell.
    with the report.
 3. **RSA-PSS.** The ASK and the VCEK are signed with RSA-PSS. `openssl
    verify` would check the whole chain in one go, but it also judges the
-   certificates' dates, which vmt-unlock does not; so the script cuts each
+   certificates' dates, which vmtrust does not; so the script cuts each
    certificate into the part that is signed and the signature, and checks
    those with `openssl dgst`, which OpenSSL 3 and a Mac's LibreSSL both do.
 4. **Failing safe.** The passphrase must never be sent unless every check
@@ -824,7 +824,7 @@ OpenSSH's ControlMaster, which anyone can use from a shell.
    environment (both visible in `ps`), out of files and shell history, and
    gain no newline: `cryptsetup` takes every byte.
 
-**What vmt-unlock adds**, then, is not a capability. The connection, the
+**What vmtrust adds**, then, is not a capability. The connection, the
 solo certificate and the VCEK download it delegates to `ssh`, `ssh-keygen`
 and `curl`. What it does itself is the verification, in Rust: the report's
 parsing, the ECDSA and RSA-PSS checks, the extensions, the binding, the same
@@ -834,7 +834,7 @@ the evidence it keeps on a failure, and its VCEK cache.
 
 ### `unlock-by-hand.sh`
 
-A bash script that reads vmt-unlock's config and does the exchange with the
+A bash script that reads vmtrust's config and does the exchange with the
 commands above, for an owner who would rather not take our program's word
 for it. It is less convenient, and gives the same result:
 
@@ -848,10 +848,10 @@ docs/unlock-by-hand.sh --provision --hostname <name> --login-user <name> <config
 It needs the two AMD certificates beside it in `attest/snp/pins/`, so run it
 from a copy of the whole repository. It makes the same ten checks under the
 same numbers, takes `--min-abi`, `--no-smt`, `--chip-id`, `--key-file`,
-`--password-file` and `--save` as vmt-unlock does, keeps the evidence of a failed check, and ends
+`--password-file` and `--save` as vmtrust does, keeps the evidence of a failed check, and ends
 with the same exit status. `--verify` checks evidence either program kept.
 
-What vmt-unlock has and the script does not: `--step` (though before a
+What vmtrust has and the script does not: `--step` (though before a
 `provision` the script too shows what it is about to send), a cache of AMD's
 certificates (`UNLOCK_BY_HAND_VCEK` gives the script one from a file), a
 proxy for fetching them, a warning when your own certificate is about to end
@@ -860,12 +860,12 @@ rather than 2), and the passphrase from an environment variable.
 
 **What keeps the two in agreement.** `cargo test` runs both on the same
 evidence and fails if they differ on any check, on how many things are wrong
-with it, or on the exit status (`attest/vmt-unlock/src/by_hand.rs`): every
+with it, or on the exit status (`attest/vmtrust/src/by_hand.rs`): every
 genuine report in `test/fixtures/`, and some 270 altered ones, with each
 policy bit changed, the certificate altered throughout, signatures damaged
 or swapped, and good and bad settings. A second test runs each whole against
 a stand-in for `ssh` that gives both the same bad answers, and fails if
-either sends the passphrase (`attest/vmt-unlock/tests/by_hand.rs`). For
+either sends the passphrase (`attest/vmtrust/tests/by_hand.rs`). For
 `provision`, tests hold the tool, the script and stage 0 to one request
 (`test/fixtures/unlock/provision-request`), and the tool and the script to
 refusing the same bad settings. CI runs
@@ -880,11 +880,11 @@ from Linux (bash 5.3, OpenSSL 3.5), with an organization's certificate. One
 VM unlocked and booted, the passphrase typed at the prompt; a measurement
 that was not in the config was refused with nothing sent; a wrong passphrase
 was sent, and the VM refused it. And on a Mac, with what macOS itself comes
-with (bash 3.2, LibreSSL 3.3.6), `--verify` agreed with vmt-unlock on every
+with (bash 3.2, LibreSSL 3.3.6), `--verify` agreed with vmtrust on every
 saved case (`test/by-hand-cases.sh`).
 
 The same day, with a solo server's certificate signed through the agent:
-the script and vmt-unlock (`--step` included) each made a new VM's disk, the
+the script and vmtrust (`--step` included) each made a new VM's disk, the
 password and passphrase typed at their prompts, which took 16 to 19 seconds;
 the VM started, `sudo` took the password, and the VM restarted and unlocked
 on another kernel it had installed; a wrong root hash, salt or number of blocks, and

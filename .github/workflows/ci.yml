@@ -43,6 +43,11 @@ jobs:
           cargo --version
           cd attest && cargo test --locked
 
+      # Links the Mac file too, which stops at a system function that
+      # release/macos/ does not list: better here than at a release.
+      - name: the prebuilt files build
+        run: release/build.sh "$RUNNER_TEMP/release"
+
       - name: shellcheck
         run: |
           command -v shellcheck >/dev/null || sudo apt-get install -y -qq shellcheck

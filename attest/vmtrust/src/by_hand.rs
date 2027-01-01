@@ -132,7 +132,7 @@ impl Case {
         let refused = |status| Said { status, checks: vec![] };
         let mut args = self.args.clone();
         args.push(self.name.clone());
-        let opts = match parse_args(args, Some(root.to_path_buf())) {
+        let opts = match parse_args(args, Some(root.to_path_buf()), false) {
             Ok(o) => o,
             Err(Fail::Usage(_)) => return refused(2),
             Err(_) => panic!("{}: reading the config can only be a usage error", self.name),
@@ -210,7 +210,7 @@ fn agree(group: &str, cases: Vec<Case>) -> Vec<Said> {
     for (i, tool, script, text) in &all {
         if tool != script {
             wrong.push_str(&format!(
-                "\n{}: vmt-unlock says {tool:?}\n  unlock-by-hand.sh says {script:?}\n{text}",
+                "\n{}: vmtrust says {tool:?}\n  unlock-by-hand.sh says {script:?}\n{text}",
                 cases[*i].name
             ));
         }

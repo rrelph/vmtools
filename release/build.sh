@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# build.sh — the prebuilt vmt-unlock of a release, the same bytes whoever
+# build.sh — the prebuilt vmtrust of a release, the same bytes whoever
 # builds it.
 #
 #   release/build.sh OUT           writes two files and their SHA256SUMS:
-#                                    vmt-unlock-macos, for both processors
-#                                    vmt-unlock-linux-x86_64, static
+#                                    vmtrust-macos, for both processors
+#                                    vmtrust-linux-x86_64, static
 #
 # The same bytes come from any x86_64 Linux machine (or container) with rustup
 # and a C compiler to link with. Run it there, from a checkout of the
@@ -48,8 +48,8 @@ LINUX_LINK="-Clinker-flavor=ld.lld -Ctarget-feature=+crt-static"
 # here, and are linked as this machine links.
 build() {  # build <target> <flags>
     (cd "$SRC/attest" && RUSTFLAGS="$MAP -Clinker=rust-lld $2" \
-        cargo "+$RUST" build --release --locked -p vmt-unlock --target "$1" >&2)
-    cp "$T/target/$1/release/vmt-unlock" "$T/$1"
+        cargo "+$RUST" build --release --locked -p vmtrust --target "$1" >&2)
+    cp "$T/target/$1/release/vmtrust" "$T/$1"
 }
 for t in $MACS; do build "$t" "$MAC_LINK"; done
 build "$LINUX" "$LINUX_LINK"
@@ -70,10 +70,10 @@ at_arm="$(((16384 + n_intel + 16383) / 16384 * 16384))"
     cat "$intel"
     head -c "$((at_arm - 16384 - n_intel))" /dev/zero
     cat "$arm"
-} > "$OUT/vmt-unlock-macos"
-cp "$T/$LINUX" "$OUT/vmt-unlock-linux-x86_64"
+} > "$OUT/vmtrust-macos"
+cp "$T/$LINUX" "$OUT/vmtrust-linux-x86_64"
 
 cd "$OUT"
-chmod 755 vmt-unlock-macos vmt-unlock-linux-x86_64
+chmod 755 vmtrust-macos vmtrust-linux-x86_64
 sums() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
-sums vmt-unlock-macos vmt-unlock-linux-x86_64 | tee SHA256SUMS
+sums vmtrust-macos vmtrust-linux-x86_64 | tee SHA256SUMS

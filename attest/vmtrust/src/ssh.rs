@@ -154,7 +154,7 @@ impl Session {
         if !agent_holds(&blob) {
             return Err(format!(
                 "your SSH agent does not hold your key {id}, which signs this unlock (a solo server).\n\
-                 Add it, then run vmt-unlock again: on a Mac, ssh-add --apple-use-keychain {id}\n\
+                 Add it, then run vmtrust again: on a Mac, ssh-add --apple-use-keychain {id}\n\
                  (elsewhere, ssh-add {id})"
             ));
         }
@@ -167,7 +167,7 @@ impl Session {
         let out = Command::new("ssh-keygen")
             .args(["-q", "-U", "-s"])
             .arg(&pubf)
-            .args(["-I", &format!("vmt-unlock solo {secs}"), "-n", "unlock", "-O", "clear", "-V", "-1m:+5m"])
+            .args(["-I", &format!("vmtrust solo {secs}"), "-n", "unlock", "-O", "clear", "-V", "-1m:+5m"])
             .arg(&pubf)
             .stdin(Stdio::null())
             .output()
