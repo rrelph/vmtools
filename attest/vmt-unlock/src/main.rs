@@ -29,14 +29,15 @@ use snp::verify::{Expectations, verify};
 use ui::Ui;
 
 const USAGE: &str = "\
-usage: vmt-unlock [options] <server>
+usage: vmt-unlock [options] [<server>]
        vmt-unlock --provision --hostname NAME --login-user NAME <server>
        vmt-unlock [options] [user@]host
-       vmt-unlock new <server> [--solo] [--login-user NAME]
-       vmt-unlock setup <server> [options]
+       vmt-unlock new [<server>] [--solo] [--login-user NAME]
+       vmt-unlock setup [<server>] [options]
 
-  new and setup are a new server in two commands. `new` makes the keys you
-  lack, showing each command it runs, and prints what to enroll with; with
+  new and setup are a new server in two commands. `new` asks for its name and
+  your username on it, unless its name is given here; makes the keys you lack,
+  showing each command it runs, and prints what to enroll with; with
   --solo, only you will ever unlock the server, with your SSH key, and it gets
   no unlock key of its own. `setup` asks for the operator's reply, saves the
   settings, and does what --provision does, with the same checks; then ssh
@@ -45,7 +46,8 @@ usage: vmt-unlock [options] <server>
   <server> is a folder of yours, ~/.config/vmt-unlock/<server>/, whose
   `config` names the VM, your key, the server unlock key and the accepted
   measurements (one per line; a rollover adds one). Options given here
-  override it. Without one, give host and every required option.
+  override it. Not named, it is the only server you have, or you are asked
+  which. Without any, give host and every required option.
 
   --step              explain each stage and check, and wait for Enter
                       before each one (for your first unlock)
@@ -171,8 +173,8 @@ fn main() -> ExitCode {
     let t0 = Instant::now();
     let timed = args.first().is_none_or(|a| a != "new");
     let r = match args.first().map(String::as_str) {
-        Some("new") if args.len() > 1 => quick::new(&args[1..], config::root()).map_err(Fail::Usage),
-        Some("setup") if args.len() > 1 => set_up(&args[1..]),
+        Some("new") => quick::new(&args[1..], config::root()).map_err(Fail::Usage),
+        Some("setup") => set_up(&args[1..]),
         _ => parse_args(args, config::root()).and_then(run).map(|_| ()),
     };
     let code = match r {
@@ -281,12 +283,17 @@ fn parse_args(args: Vec<String>, servers: Option<PathBuf>) -> Result<Opts, Fail>
             _ => return Err(u("more than one destination")),
         }
     }
-    let dest = dest.ok_or_else(|| u("no server or destination given"))?;
     if !provisioning && new.any() {
         return Err(u(
             "--hostname, --login-user, --login-key, --password-file and --image go with --provision",
         ));
     }
+
+    let dest = match (dest, &servers) {
+        (Some(d), _) => d,
+        (None, Some(root)) if !provisioning => quick::which(root).map_err(Fail::Usage)?,
+        (None, _) => return Err(u("no server or destination given")),
+    };
 
     // <server>: a config of the owner's, which options given here override.
     // Measurements given here replace the config's rather than adding to them.

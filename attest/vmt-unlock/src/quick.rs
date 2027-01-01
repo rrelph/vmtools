@@ -42,9 +42,54 @@ fn short(p: &Path) -> String {
     }
 }
 
-/// The server's name is also its hostname and its folder's name.
+/// The server's name is also its hostname and its folder's name, and never a
+/// command of ours.
 fn valid_server(s: &str) -> bool {
-    s.len() <= 31 && provision::valid_hostname(s)
+    s.len() <= 31 && provision::valid_hostname(s) && !matches!(s, "new" | "setup")
+}
+
+fn valid_login(s: &str) -> bool {
+    s.len() <= 31 && provision::valid_user(s) && s != "root"
+}
+
+/// The servers whose folder has this file, by name.
+fn having(root: &Path, file: &str) -> Vec<String> {
+    let entries = fs::read_dir(root).into_iter().flatten().flatten();
+    let mut names: Vec<String> = entries
+        .filter(|e| e.path().join(file).is_file())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The only one of these servers, or the one the owner says.
+fn pick(mut names: Vec<String>) -> Result<String, String> {
+    if names.len() == 1 {
+        return Ok(names.remove(0));
+    }
+    let all = names.join(", ");
+    say(&format!("your servers: {all}"));
+    loop {
+        let s = ui::ask("Which one? ").ok_or(format!("say which server: {all}"))?;
+        if names.contains(&s) {
+            return Ok(s);
+        }
+        println!("Type one of these names: {all}");
+    }
+}
+
+/// The server to unlock when none was named. One that `setup` has not made
+/// yet has nothing to unlock.
+pub fn which(root: &Path) -> Result<String, String> {
+    let waiting = having(root, ENROLLMENT);
+    let mut made = having(root, "config");
+    made.retain(|n| !waiting.contains(n));
+    match (made.is_empty(), waiting.first()) {
+        (false, _) => pick(made),
+        (true, Some(w)) => Err(format!("{w} is not made yet. When our reply comes: vmt-unlock setup {w}")),
+        (true, None) => Err("no server or destination given".into()),
+    }
 }
 
 /// What `new` settled, and the operator's form is given.
@@ -112,7 +157,8 @@ fn private_dir(d: &Path) -> Result<(), String> {
     DirBuilder::new().recursive(true).mode(0o700).create(d).map_err(|e| format!("{}: {e}", short(d)))
 }
 
-/// `vmt-unlock new <server> [--solo] [--login-user NAME]`
+/// `vmt-unlock new [<server>] [--solo] [--login-user NAME]`: asks for the
+/// names, unless the server's is given.
 pub fn new(args: &[String], servers: Option<PathBuf>) -> Result<(), String> {
     let (mut server, mut solo, mut user) = (None, false, None);
     let mut it = args.iter();
@@ -125,22 +171,49 @@ pub fn new(args: &[String], servers: Option<PathBuf>) -> Result<(), String> {
             _ => return Err("new: one server at a time".into()),
         }
     }
-    let server = server.ok_or("new: give the server a name")?;
-    if !valid_server(&server) {
-        return Err("a server's name: lowercase letters, digits and hyphens, 31 at most".into());
-    }
-    let user = user.or_else(|| std::env::var("USER").ok()).unwrap_or_default();
-    if !provision::valid_user(&user) || user.len() > 31 || user == "root" {
-        return Err(format!(
-            "{user:?} cannot be your account's name on the server: add --login-user and a name of \
-             lowercase letters, digits, _ and -, beginning with a letter"
-        ));
-    }
     let home = home()?;
-    let dir = servers.ok_or("HOME is not set")?.join(&server);
-    if dir.join("config").exists() {
-        return Err(format!("you have a server called {server} already ({})", short(&dir)));
-    }
+    let root = servers.ok_or("HOME is not set")?;
+    let free = |s: &str| {
+        if !valid_server(s) {
+            return Err("a server's name: lowercase letters, digits and hyphens, 31 at most".to_string());
+        }
+        match root.join(s).join("config").exists() {
+            true => Err(format!("you have a server called {s} already ({})", short(&root.join(s)))),
+            false => Ok(()),
+        }
+    };
+    let asking = server.is_none();
+    let server = match server {
+        Some(s) => free(&s).map(|()| s)?,
+        None => {
+            say("a new server. Its name may have lowercase letters, digits and hyphens.");
+            loop {
+                let s = ui::ask("Name for the server: ")
+                    .ok_or("new: no name was typed; it can also be given: vmt-unlock new <server>")?;
+                match free(&s) {
+                    Ok(()) => break s,
+                    Err(e) => println!("{e}"),
+                }
+            }
+        }
+    };
+    let rule = "your username on the server: lowercase letters, digits, _ and -, beginning with a letter";
+    let mine = std::env::var("USER").ok().filter(|u| valid_login(u));
+    let user = match (user, mine) {
+        (Some(u), _) if valid_login(&u) => u,
+        (None, Some(u)) if !asking => u,
+        (None, mine) if asking => loop {
+            let default = mine.as_ref().map(|u| format!(" [{u}]")).unwrap_or_default();
+            let u =
+                ui::ask(&format!("Your username on it{default}: ")).ok_or("new: no username was typed")?;
+            match mine.as_ref().filter(|_| u.is_empty()).cloned().unwrap_or(u) {
+                u if valid_login(&u) => break u,
+                _ => println!("{rule}"),
+            }
+        },
+        _ => return Err(format!("{rule}: give one with --login-user")),
+    };
+    let dir = root.join(&server);
     private_dir(&home.join(".ssh"))?;
     private_dir(&dir)?;
 
@@ -245,11 +318,24 @@ fn valid_host(s: &str) -> bool {
         && s.starts_with(|c: char| c.is_ascii_alphanumeric())
 }
 
+/// A line of the reply as it may come out of a mail client: indented, or quoted.
+fn bare(line: &str) -> &str {
+    line.trim_start_matches(|c: char| c == '>' || c.is_whitespace()).trim_end()
+}
+
+/// Which server a reply says it is for.
+fn reply_server(text: &str) -> Result<String, String> {
+    let name = text.lines().find_map(|l| bare(l).strip_prefix("Machine name:")).map(str::trim);
+    match name {
+        Some(n) if valid_server(n) => Ok(n.to_string()),
+        _ => Err("the reply does not say which server it is for (`Machine name:`): copy all of it".into()),
+    }
+}
+
 fn parse_reply(text: &str, e: &Enrollment) -> Result<Reply, String> {
     let (mut host, mut min_tcb, mut image, mut measurements) = (None, None, None, vec![]);
     for raw in text.lines() {
-        // As it may come out of a mail client: indented, or quoted.
-        let line = raw.trim_start_matches(|c: char| c == '>' || c.is_whitespace()).trim_end();
+        let line = bare(raw);
         for (label, want) in [("Machine name:", &e.server), ("Username:", &e.user)] {
             if let Some(v) = line.strip_prefix(label).map(str::trim)
                 && v != want
@@ -330,23 +416,42 @@ fn read_reply() -> Result<String, String> {
 /// A server `setup` is about to make: the arguments that make it, and what to
 /// do once it is made.
 pub struct Setup {
+    dir: PathBuf,
     server: String,
     user: String,
 }
 
-/// `vmt-unlock setup <server> [options]`: save the settings; then the
+/// `vmt-unlock setup [<server>] [options]`: save the settings; then the
 /// arguments for `--provision`, the owner's own options last.
 pub fn setup(args: &[String], servers: Option<PathBuf>) -> Result<(Setup, Vec<String>), String> {
-    let server = args[0].clone();
-    if !valid_server(&server) {
-        return Err("setup: give the server's name first, then any options".into());
-    }
-    let dir = servers.ok_or("HOME is not set")?.join(&server);
+    let root = servers.ok_or("HOME is not set")?;
+    let (named, options) = match args {
+        [s, rest @ ..] if !s.starts_with('-') => (Some(s.clone()), rest),
+        _ => (None, args),
+    };
+    // Not named: the only one waiting; or the one whose settings an earlier
+    // try saved, if the owner says so; or the one the reply names.
+    let waiting = having(&root, ENROLLMENT);
+    let (server, pasted) = match named {
+        Some(s) if valid_server(&s) => (s, None),
+        Some(_) => return Err("setup: give the server's name first, then any options".into()),
+        None if waiting.is_empty() => {
+            return Err("no server is waiting for a reply: start with vmt-unlock new".into());
+        }
+        None if waiting.len() == 1 || waiting.iter().any(|w| root.join(w).join("config").exists()) => {
+            (pick(waiting)?, None)
+        }
+        None => {
+            let text = read_reply()?;
+            (reply_server(&text)?, Some(text))
+        }
+    };
+    let dir = root.join(&server);
     let e = fs::read_to_string(dir.join(ENROLLMENT))
         .ok()
         .and_then(|t| Enrollment::parse(&t))
         .filter(|e| e.server == server)
-        .ok_or_else(|| format!("no server called {server} is waiting: start with vmt-unlock new {server}"))?;
+        .ok_or_else(|| format!("no server called {server} is waiting: start with vmt-unlock new"))?;
     let config = dir.join("config");
     if config.exists() {
         say(&format!(
@@ -354,7 +459,7 @@ pub fn setup(args: &[String], servers: Option<PathBuf>) -> Result<(Setup, Vec<St
             short(&config)
         ));
     } else {
-        let r = parse_reply(&read_reply()?, &e)?;
+        let r = parse_reply(&pasted.map_or_else(read_reply, Ok)?, &e)?;
         fs::write(&config, config_text(&r, &e)).map_err(|e| format!("{}: {e}", short(&config)))?;
         say(&format!("settings saved in {}", short(&config)));
         say("its `image` and `measurement` are the reply's word for what your VM should be: the");
@@ -362,8 +467,8 @@ pub fn setup(args: &[String], servers: Option<PathBuf>) -> Result<(Setup, Vec<St
     }
     let mut a = vec!["--provision".to_string(), "--hostname".into(), server.clone()];
     a.extend(["--login-user".to_string(), e.user.clone(), server.clone()]);
-    a.extend_from_slice(&args[1..]);
-    Ok((Setup { server, user: e.user }, a))
+    a.extend_from_slice(options);
+    Ok((Setup { dir, server, user: e.user }, a))
 }
 
 fn append(f: &Path, text: &str) -> Result<(), String> {
@@ -395,7 +500,9 @@ impl Setup {
     /// The disk is made: have ssh know the VM by the key that came over the
     /// checked connection, and, if the owner agrees, by its name.
     pub fn finish(&self, host: &str, login_host_key: &str) -> Result<(), String> {
-        let Setup { server, user } = self;
+        let Setup { dir, server, user } = self;
+        // Made: no longer one that waits for a reply.
+        fs::remove_file(dir.join(ENROLLMENT)).map_err(|e| format!("{ENROLLMENT}: {e}"))?;
         let ssh_dir = home()?.join(".ssh");
         let known = ssh_dir.join("known_hosts");
         let f = known.display().to_string();
@@ -493,6 +600,15 @@ mod tests {
             let text = good.replace(from, to);
             assert_ne!(text, good, "{from}");
             assert!(parse_reply(&text, &enrollment(None)).is_err(), "{from} -> {to}");
+        }
+    }
+
+    #[test]
+    fn a_reply_says_which_server_it_is_for() {
+        assert_eq!(reply_server(&reply()), Ok("web".into()));
+        assert_eq!(reply_server("> Machine name:  mail \r\n"), Ok("mail".into()));
+        for t in ["", "Machine name: ../web\n", "Machine name:\n", "Machine name: setup\n"] {
+            assert!(reply_server(t).is_err(), "{t:?}");
         }
     }
 

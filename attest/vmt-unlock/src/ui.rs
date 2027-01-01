@@ -114,6 +114,18 @@ fn pause() {
     }
 }
 
+/// A question on the terminal, and the line typed in answer to it. None when
+/// there is no terminal, or no answer (Control-D).
+pub fn ask(question: &str) -> Option<String> {
+    let tty = OpenOptions::new().read(true).write(true).open("/dev/tty").ok()?;
+    (&tty).write_all(question.as_bytes()).ok()?;
+    let mut line = String::new();
+    match BufReader::new(&tty).read_line(&mut line) {
+        Ok(n) if n > 0 => Some(line.trim().to_string()),
+        _ => None,
+    }
+}
+
 /// A question whose usual answer is yes. Without a terminal, the answer is no.
 pub fn yes(question: &str) -> bool {
     let Ok(tty) = OpenOptions::new().read(true).write(true).open("/dev/tty") else {

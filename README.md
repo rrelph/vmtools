@@ -42,8 +42,8 @@ build on a machine that is not GitHub's has matched it.
 
 ### A new server in two commands
 
-`vmt-unlock new <server>` makes the keys its owner lacks and prints what to
-enroll with; `vmt-unlock setup <server>` takes the operator's reply, makes every
+`vmt-unlock new` asks for the server's name, makes the keys its owner lacks and
+prints what to enroll with; `vmt-unlock setup` takes the operator's reply, makes every
 check, has the VM make its disk (`--provision`), and tells `ssh` about it. They
 run only `ssh-keygen`, `ssh-add` and, on a Mac, `pbcopy`, and show the commands
 that make or change a key. From the reply they take an address, a minimum
