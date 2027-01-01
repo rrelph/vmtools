@@ -139,8 +139,11 @@ echo 'FSTYPE=ext4' > /etc/initramfs-tools/conf.d/vmtrust-root
 update-initramfs -u -k all
 
 # Nothing that differs from one build, or one VM, to the next.
+# (systemd-resolved, when it is installed, keeps a copy of the resolv.conf it
+# finds, which here is the one of the machine doing the build.)
 rm -rf /etc/ssh/ssh_host_* /var/lib/dbus/machine-id /var/cache/ldconfig/aux-cache \
     /var/lib/systemd/random-seed /var/lib/systemd/credential.secret \
+    /etc/.resolv.conf.systemd-resolved.bak \
     /var/lib/apt/lists/* /var/cache/apt/*.bin /var/cache/debconf/*-old /var/lib/dpkg/*-old \
     /etc/passwd- /etc/group- /etc/shadow- /etc/gshadow- /etc/subuid- /etc/subgid-
 find /var/log -type f -delete
