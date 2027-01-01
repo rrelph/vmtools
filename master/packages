@@ -8,6 +8,8 @@ initramfs-tools
 cryptsetup-initramfs
 systemd-sysv
 systemd-resolved
+dbus
+libpam-systemd
 netplan.io
 openssh-server
 sudo
@@ -16,6 +18,7 @@ needrestart
 locales
 ca-certificates
 apparmor
+nftables
 zstd
 curl
 nano

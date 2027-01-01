@@ -48,6 +48,34 @@ echo Etc/UTC > /etc/timezone
 printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin no\n' \
     > /etc/ssh/sshd_config.d/90-hardening.conf
 
+# The firewall: nothing comes in but SSH, answers to what this VM asked, and
+# the network's own housekeeping. Everything may go out.
+cat > /etc/nftables.conf <<'EOF'
+#!/usr/sbin/nft -f
+# This VM's firewall. To let something else in, add its port to the marked
+# line, say { 22, 80, 443 } for a website, then:
+#   sudo nft -c -f /etc/nftables.conf && sudo systemctl reload nftables
+# What is in force now: sudo nft list ruleset
+#
+# It replaces only its own table, so other programs' rules stay.
+table inet firewall
+delete table inet firewall
+table inet firewall {
+    chain input {
+        type filter hook input priority filter; policy drop;
+        iif lo accept
+        ct state established,related accept
+        ct state invalid drop
+        meta l4proto { icmp, ipv6-icmp } accept
+        udp dport 68 udp sport 67 accept comment "the address, by DHCP"
+        ip6 saddr fe80::/10 udp dport 546 accept comment "and by DHCPv6"
+        tcp dport { 22 } accept comment "ports open to everyone"
+    }
+}
+EOF
+chmod 644 /etc/nftables.conf
+systemctl enable nftables.service
+
 # The host controls the console for the VM's whole life, so nothing in the VM
 # takes input from it: no login prompt, no SysRq keys, and no shell when a
 # start fails, which powers the VM off instead, after telling the host to

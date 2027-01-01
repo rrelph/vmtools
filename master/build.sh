@@ -100,16 +100,20 @@ ENV=(env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LC_ALL=C.UTF-8 TZ=UTC
      SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" E2FSPROGS_FAKE_TIME="$SOURCE_DATE_EPOCH")
 for v in http_proxy https_proxy no_proxy; do [ -z "${!v:-}" ] || ENV+=("$v=${!v}"); done
 echo "build.sh: the system" >&2
+# /sys is left out while packages are installed: it describes the machine
+# doing the build, and keyboard-configuration, for one, looks there for a USB
+# keyboard and records what it finds.
 # shellcheck disable=SC2016  # $1 is mmdebstrap's to fill in: the image's root
 chroot "$T" "${ENV[@]}" setsid -w mmdebstrap --mode=root --variant=apt --format=tar \
-    --include="$include" \
+    --skip=chroot/mount/sys --include="$include" \
     --customize-hook='chroot "$1" sh -s < /build/setup.sh' \
     --customize-hook='chroot "$1" dpkg-query -W -f="\${Package} \${Version}\n" > /build/installed' \
     resolute /build/root.tar "${SOURCES[@]}" 2>&1 | tee "$WORK/log" >&2 \
     || die "installing the system failed (above)"
-# Matching builds can still be wrong: with /proc or /sys missing, packages
-# install, say nothing, and leave their databases and the initrd cut short.
-if grep -iE '(cannot|failed to|unable to|skipping|not) .*mount|mount.*(failed|skipp)' "$WORK/log" >&2; then
+# Matching builds can still be wrong: with /proc missing, packages install,
+# say nothing, and leave their databases and the initrd cut short.
+if grep -v 'chroot/mount/sys' "$WORK/log" \
+    | grep -iE '(cannot|failed to|unable to|skipping|not) .*mount|mount.*(failed|skipp)' >&2; then
     die "a mount was missing while packages were installed: the image would be incomplete"
 fi
 tar -tf "$T/build/root.tar" > "$WORK/files"

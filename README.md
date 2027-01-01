@@ -153,7 +153,7 @@ sudo master/build.sh --out ~/master-image
 
 It prints the fingerprint, `image <blocks>:<salt>:<root hash>`, which is the
 same for everyone with the same copy of `master/`. It needs a 64-bit Intel or
-AMD Linux machine, about 8 GB of disk and a few minutes; `master/build.sh`
+AMD Linux machine with root, about 8 GB of disk and a few minutes; `master/build.sh`
 says how the result is kept identical.
 
 ## Licence
