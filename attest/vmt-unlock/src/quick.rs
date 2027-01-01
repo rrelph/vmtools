@@ -193,8 +193,9 @@ pub fn new(args: &[String], servers: Option<PathBuf>) -> Result<(), String> {
             copy(&key_pub, "owner.pub")?;
             say("your certificate, signed with it: with this you may unlock the server for a year.");
             say("It asks for the unlock key's passphrase, the one you just chose:");
-            let sign = ["-q", "-s", "private/unlock-key", "-I", &user, "-n", "unlock", "-O", "clear"];
-            run("ssh-keygen", &[&sign[..], &["-V", "+52w", "owner.pub"]].concat(), &dir)?;
+            let (ca, owner) = (ca.display().to_string(), dir.join("owner.pub").display().to_string());
+            let sign = ["-q", "-s", &ca, "-I", &user, "-n", "unlock", "-O", "clear"];
+            run("ssh-keygen", &[&sign[..], &["-V", "+52w", &owner]].concat(), &dir)?;
             fs::rename(dir.join("owner-cert.pub"), dir.join("cert.pub"))
                 .map_err(|e| format!("owner-cert.pub: {e}"))?;
         }

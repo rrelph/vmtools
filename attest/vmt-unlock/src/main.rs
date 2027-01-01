@@ -169,6 +169,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let t0 = Instant::now();
+    let timed = args.first().is_none_or(|a| a != "new");
     let r = match args.first().map(String::as_str) {
         Some("new") if args.len() > 1 => quick::new(&args[1..], config::root()).map_err(Fail::Usage),
         Some("setup") if args.len() > 1 => set_up(&args[1..]),
@@ -193,7 +194,9 @@ fn main() -> ExitCode {
             4
         }
     };
-    println!("vmt-unlock: total {} ms", t0.elapsed().as_millis());
+    if timed {
+        println!("vmt-unlock: total {} ms", t0.elapsed().as_millis());
+    }
     ExitCode::from(code)
 }
 
