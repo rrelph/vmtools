@@ -146,6 +146,13 @@ rm -rf /etc/ssh/ssh_host_* /var/lib/dbus/machine-id /var/cache/ldconfig/aux-cach
     /etc/.resolv.conf.systemd-resolved.bak \
     /var/lib/apt/lists/* /var/cache/apt/*.bin /var/cache/debconf/*-old /var/lib/dpkg/*-old \
     /etc/passwd- /etc/group- /etc/shadow- /etc/gshadow- /etc/subuid- /etc/subgid-
+# (Ubuntu writes the index of info manuals in the order the file system lists
+# them, which differs from one machine to the next: write it in order of name.)
+rm -f /usr/share/info/dir /usr/share/info/dir.old
+for f in /usr/share/info/*.gz; do
+    case "$f" in *-[0-9].gz|*-[1-9][0-9].gz) continue ;; esac    # a manual's later parts
+    install-info "$f" /usr/share/info/dir
+done
 find /var/log -type f -delete
 find /var/cache/man -type f -delete    # a search index; a daily job makes it again
 : > /etc/machine-id
